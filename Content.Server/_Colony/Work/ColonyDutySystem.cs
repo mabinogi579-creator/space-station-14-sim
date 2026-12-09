@@ -45,6 +45,9 @@ public sealed class Duty
 
     /// <summary>For placing AME parts: the tile the part goes on.</summary>
     public Vector2i Tile;
+
+    /// <summary>How close to Spot they need to get. Small for "stand exactly here", larger for "reach this".</summary>
+    public float Range = 1.5f;
 }
 
 /// <summary>
@@ -245,6 +248,7 @@ public sealed class ColonyDutySystem : EntitySystem
                 Target = grid,
                 Tile = tile,
                 Spot = _map.GridTileToLocal(grid, gridComp, stand.Value),
+                Range = 0.4f,
                 Duration = 5f,
             };
         }
@@ -252,25 +256,25 @@ public sealed class ColonyDutySystem : EntitySystem
         return null;
     }
 
-    /// <summary>A free tile next to the target to stand on: outside the square, or a part of it not built yet.</summary>
+    /// <summary>
+    /// Where to stand while building a piece: never inside the 3x3 itself (they'd end up standing on the next
+    /// tile to build, or get walled in), up to two tiles away from the piece.
+    /// </summary>
     private Vector2i? StandingSpot(EntityUid grid, MapGridComponent gridComp, Vector2i tile, List<Vector2i> square, List<Vector2i> missing)
     {
-        Vector2i[] dirs = { new(0, 1), new(0, -1), new(1, 0), new(-1, 0) };
-        Vector2i? fallback = null;
-        foreach (var d in dirs)
+        var options = new List<Vector2i>();
+        for (var dx = -2; dx <= 2; dx++)
+        for (var dy = -2; dy <= 2; dy++)
         {
-            var n = tile + d;
-            if (!IsFloor(grid, gridComp, n) || IsBlocked(grid, gridComp, n))
+            var n = tile + new Vector2i(dx, dy);
+            if (dx * dx + dy * dy > 5 || square.Contains(n))
                 continue;
 
-            if (!square.Contains(n))
-                return n;
-
-            if (missing.Contains(n))
-                fallback ??= n;
+            if (IsFloor(grid, gridComp, n) && !IsBlocked(grid, gridComp, n))
+                options.Add(n);
         }
 
-        return fallback;
+        return options.Count == 0 ? null : options.OrderBy(n => (n - tile).LengthSquared).First();
     }
 
     // ------------------------------------------------------------------ doing work

@@ -249,7 +249,7 @@
             removeKeyOnFinish: false
             targetKey: TargetCoordinates
             pathfindKey: TargetPathfind
-            rangeKey: InteractRange
+            rangeKey: DutyRange
         - !type:HTNPrimitiveTask
           operator: !type:ColonistDutyOperator
     # Nothing urgent: hang around the department's desks and machines.

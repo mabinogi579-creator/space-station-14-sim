@@ -195,7 +195,7 @@ public sealed partial class PickDutyOperator : HTNOperator
         if (duty == null)
             return (false, null);
 
-        var path = await _pathfinding.GetPath(owner, coords, duty.Spot, 1.5f, cancelToken, _pathfinding.GetFlags(blackboard));
+        var path = await _pathfinding.GetPath(owner, coords, duty.Spot, duty.Range, cancelToken, _pathfinding.GetFlags(blackboard));
         if (path.Result != PathResult.Path)
         {
             ColonyAiLog.Info($"{_ent.ToPrettyString(owner)} could not reach the spot for {duty.Kind}");
@@ -207,6 +207,7 @@ public sealed partial class PickDutyOperator : HTNOperator
         {
             { "TargetCoordinates", duty.Spot },
             { "TargetPathfind", path },
+            { "DutyRange", duty.Range },
             { "Duty", duty },
         });
     }

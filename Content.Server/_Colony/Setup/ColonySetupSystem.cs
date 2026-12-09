@@ -115,6 +115,10 @@ public sealed class ColonySetupSystem : EntitySystem
                 var brain = EnsureComp<HTNComponent>(mob.Value);
                 brain.RootTask = new HTNCompoundTask { Task = "ColonistCompound" };
 
+                // Re-think every 3 seconds instead of every half second: each re-think means route-finding, and
+                // with a full crew that was making the server fall behind. Still quick enough to notice hunger.
+                brain.PlanCooldown = 3f;
+
                 // Brains added after a mob is created don't start by themselves, so switch it on.
                 _npc.WakeNPC(mob.Value, brain);
                 _firstColonist ??= mob.Value;
