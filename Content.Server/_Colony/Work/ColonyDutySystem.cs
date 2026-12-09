@@ -1,4 +1,5 @@
 using System.Linq;
+using System.Numerics;
 using Content.Server.Ame.Components;
 using Content.Server.Ame.EntitySystems;
 using Content.Server.NPC.HTN;
@@ -8,6 +9,7 @@ using Content.Server.Storage.EntitySystems;
 using Content.Server._Colony.Ai;
 using Content.Shared.Ame.Components;
 using Content.Shared.Containers.ItemSlots;
+using Content.Shared.Doors.Components;
 using Content.Shared.Hands.EntitySystems;
 using Content.Shared.Lock;
 using Content.Shared.Maps;
@@ -34,6 +36,20 @@ public enum DutyKind
     FuelAme,
     EjectEmptyJar,
     StartAme,
+}
+
+/// <summary>Where an AME's shielding goes: the 3x3 block, plus a line of extra pieces linking it to the controller.</summary>
+public sealed class AmeLayout
+{
+    /// <summary>Row by row, so index 4 is the centre.</summary>
+    public List<Vector2i> Square = new();
+
+    /// <summary>From the block's side to the controller's side.</summary>
+    public List<Vector2i> Link = new();
+
+    public IEnumerable<Vector2i> All => Square.Concat(Link);
+
+    public bool Contains(Vector2i tile) => Square.Contains(tile) || Link.Contains(tile);
 }
 
 /// <summary>One concrete job task: where to go, how long it takes, and what happens when it's done.</summary>
@@ -99,8 +115,8 @@ public sealed class ColonyDutySystem : EntitySystem
     /// <summary>On top of the duty's own time, how long walking there may take before they give up.</summary>
     private static readonly TimeSpan GiveUpAfter = TimeSpan.FromSeconds(45);
 
-    /// <summary>The 3x3 area chosen for each AME's shielding.</summary>
-    private readonly Dictionary<EntityUid, List<Vector2i>> _ameSquares = new();
+    /// <summary>The layout chosen for each AME's shielding.</summary>
+    private readonly Dictionary<EntityUid, AmeLayout?> _ameLayouts = new();
 
     public override void Initialize()
     {
@@ -108,7 +124,7 @@ public sealed class ColonyDutySystem : EntitySystem
         SubscribeLocalEvent<Content.Shared.GameTicking.RoundRestartCleanupEvent>(_ =>
         {
             _claims.Clear();
-            _ameSquares.Clear();
+            _ameLayouts.Clear();
             _active.Clear();
             _avoid.Clear();
         });
@@ -239,12 +255,17 @@ public sealed class ColonyDutySystem : EntitySystem
         if (controller == null || !TryComp(controller.Value, out AmeControllerComponent? ame))
             return null;
 
-        var square = AmeSquare(controller.Value);
-        if (square == null)
+        var layout = AmeLayoutFor(controller.Value);
+        if (layout == null)
             return null;
 
         var grid = Transform(controller.Value).GridUid!.Value;
-        var missing = square.Where(t => !HasShield(grid, t)).ToList();
+
+        // The block first; the link to the controller only once the block is done, because the link runs past the
+        // crates and would cut them off while parts are still being taken out.
+        var missing = layout.Square.Where(t => !HasShield(grid, t)).ToList();
+        if (missing.Count == 0)
+            missing = layout.Link.Where(t => !HasShield(grid, t)).ToList();
         var held = _hands.EnumerateHeld(who).ToList();
         var heldPart = held.FirstOrDefault(h => ProtoOf(h) == AmePartProto);
         var heldJar = held.FirstOrDefault(h => ProtoOf(h) == AmeJarProto && JarFuel(h) > 0);
@@ -253,7 +274,7 @@ public sealed class ColonyDutySystem : EntitySystem
         if (missing.Count > 0)
         {
             if (heldPart.IsValid())
-                return PlacePartDuty(who, grid, square, missing);
+                return PlacePartDuty(who, grid, layout, missing);
 
             var part = NearestLoose(station, who, e => ProtoOf(e) == AmePartProto && !IsClaimedByOther($"item{e}", who));
             if (part != null)
@@ -273,6 +294,7 @@ public sealed class ColonyDutySystem : EntitySystem
         }
 
         var ctlSpot = Transform(controller.Value).Coordinates;
+        const float ctlRange = 2.3f; // the shielding may be in the way, so they reach over it
         if (IsClaimedByOther("ame", who))
             return null;
 
@@ -280,7 +302,7 @@ public sealed class ColonyDutySystem : EntitySystem
         if (ame.FuelSlot.Item is { } loaded && JarFuel(loaded) <= 0)
         {
             Claim("ame", who, 60);
-            return new Duty { Kind = DutyKind.EjectEmptyJar, Target = controller.Value, Spot = ctlSpot, Duration = 2f };
+            return new Duty { Kind = DutyKind.EjectEmptyJar, Target = controller.Value, Spot = ctlSpot, Range = ctlRange, Duration = 2f };
         }
 
         // 3. Load fuel.
@@ -289,7 +311,7 @@ public sealed class ColonyDutySystem : EntitySystem
             if (heldJar.IsValid())
             {
                 Claim("ame", who, 60);
-                return new Duty { Kind = DutyKind.FuelAme, Target = controller.Value, Spot = ctlSpot, Duration = 3f };
+                return new Duty { Kind = DutyKind.FuelAme, Target = controller.Value, Spot = ctlSpot, Range = ctlRange, Duration = 3f };
             }
 
             var jar = NearestLoose(station, who, e => ProtoOf(e) == AmeJarProto && JarFuel(e) > 0 && !IsClaimedByOther($"item{e}", who));
@@ -306,25 +328,25 @@ public sealed class ColonyDutySystem : EntitySystem
         if (!ame.Injecting)
         {
             Claim("ame", who, 60);
-            return new Duty { Kind = DutyKind.StartAme, Target = controller.Value, Spot = ctlSpot, Duration = 3f };
+            return new Duty { Kind = DutyKind.StartAme, Target = controller.Value, Spot = ctlSpot, Range = ctlRange, Duration = 3f };
         }
 
         return null;
     }
 
-    private Duty? PlacePartDuty(EntityUid who, EntityUid grid, List<Vector2i> square, List<Vector2i> missing)
+    private Duty? PlacePartDuty(EntityUid who, EntityUid grid, AmeLayout layout, List<Vector2i> missing)
     {
         var gridComp = Comp<MapGridComponent>(grid);
-        var center = square[4];
+        var center = layout.Square[4];
 
-        // Centre first (while there is still room to stand next to it), then the rest.
-        var order = missing.OrderBy(t => t == center ? 0 : 1);
+        // Centre first, then the rest of the block, then the link from the block towards the controller.
+        var order = missing.OrderBy(t => t == center ? -1 : layout.Link.IndexOf(t));
         foreach (var tile in order)
         {
             if (IsClaimedByOther($"tile{grid}{tile}", who))
                 continue;
 
-            var stand = StandingSpot(who, grid, gridComp, tile, square);
+            var stand = StandingSpot(who, grid, gridComp, tile, layout);
             if (stand == null)
                 continue;
 
@@ -337,7 +359,7 @@ public sealed class ColonyDutySystem : EntitySystem
                 Tile = tile,
                 StandTile = stand.Value,
                 Spot = _map.GridTileToLocal(grid, gridComp, stand.Value),
-                Range = 0.6f,
+                Range = 0.3f,
                 Duration = 5f,
             };
         }
@@ -346,24 +368,27 @@ public sealed class ColonyDutySystem : EntitySystem
     }
 
     /// <summary>
-    /// Where to stand while building a piece: never inside the 3x3 itself (they'd end up standing on the next
-    /// tile to build, or get walled in), up to two tiles away from the piece.
+    /// Where to stand while building a piece: two tiles away (so their own body is clear of it), never on any
+    /// part of the layout, and never in a dead end.
     /// </summary>
-    private Vector2i? StandingSpot(EntityUid who, EntityUid grid, MapGridComponent gridComp, Vector2i tile, List<Vector2i> square)
+    private Vector2i? StandingSpot(EntityUid who, EntityUid grid, MapGridComponent gridComp, Vector2i tile, AmeLayout layout)
     {
         var options = new List<Vector2i>();
         for (var dx = -2; dx <= 2; dx++)
         for (var dy = -2; dy <= 2; dy++)
         {
+            var d2 = dx * dx + dy * dy;
             var n = tile + new Vector2i(dx, dy);
-            if (dx * dx + dy * dy > 5 || square.Contains(n))
+            if (d2 < 4 || d2 > 5 || layout.Contains(n))
                 continue;
 
-            if (!IsFloor(grid, gridComp, n) || IsBlocked(grid, gridComp, n) || IsClaimedByOther($"stand{grid}{n}", who))
+            if (!IsFloor(grid, gridComp, n) || IsBlocked(grid, gridComp, n) || IsDoor(grid, gridComp, n) ||
+                IsClaimedByOther($"stand{grid}{n}", who))
+            {
                 continue;
+            }
 
-            // Not a dead end: there must be a way out other than through the shielding.
-            if (!HasExit(grid, gridComp, n, square))
+            if (!HasExit(grid, gridComp, n, layout))
                 continue;
 
             options.Add(n);
@@ -372,14 +397,14 @@ public sealed class ColonyDutySystem : EntitySystem
         return options.Count == 0 ? null : options.OrderBy(n => (n - tile).LengthSquared).First();
     }
 
-    private bool HasExit(EntityUid grid, MapGridComponent gridComp, Vector2i tile, List<Vector2i> square)
+    private bool HasExit(EntityUid grid, MapGridComponent gridComp, Vector2i tile, AmeLayout layout)
     {
         Vector2i[] dirs = { new(0, 1), new(0, -1), new(1, 0), new(-1, 0) };
-        return dirs.Count(d =>
+        return dirs.Any(d =>
         {
             var n = tile + d;
-            return !square.Contains(n) && IsFloor(grid, gridComp, n) && !IsBlocked(grid, gridComp, n);
-        }) >= 1;
+            return !layout.Contains(n) && IsFloor(grid, gridComp, n) && !IsBlocked(grid, gridComp, n);
+        });
     }
 
     // ------------------------------------------------------------------ doing work
@@ -501,20 +526,27 @@ public sealed class ColonyDutySystem : EntitySystem
         // Nobody even partly on it, or they'd be stuck inside the shielding.
         var coords = _map.GridTileToLocal(duty.Target, gridComp, duty.Tile);
         var mobs = new HashSet<Entity<MobStateComponent>>();
-        _lookup.GetEntitiesInRange(coords, 0.85f, mobs);
-        if (mobs.Count > 0)
+        _lookup.GetEntitiesInRange(coords, 1.3f, mobs);
+        var centre = _transform.ToMapCoordinates(coords).Position;
+        foreach (var mob in mobs)
         {
-            Log.Info($"{ToPrettyString(who)} could not build at {duty.Tile}: {ToPrettyString(mobs.First().Owner)} is in the way");
-            return false;
+            var off = _transform.GetWorldPosition(mob.Owner) - centre;
+            if (Math.Abs(off.X) < 0.85f && Math.Abs(off.Y) < 0.85f)
+            {
+                Log.Info($"{ToPrettyString(who)} could not build at {duty.Tile}: {ToPrettyString(mob.Owner)} is in the way");
+                return false;
+            }
         }
 
         Del(part);
         Spawn(AmeShielding, coords);
 
-        var built = AmeSquareFor(duty.Target, duty.Tile)?.Count(t => HasShield(duty.Target, t)) ?? 0;
-        ColonyAiLog.Action(EntityManager, who, built >= 9
-            ? $"{name} fits the last piece. The antimatter engine's core is complete"
-            : $"{name} assembles a piece of the antimatter engine ({built}/9)");
+        var layout = _ameLayouts.Values.FirstOrDefault(l => l != null && l.Contains(duty.Tile));
+        var total = layout?.All.Count() ?? 9;
+        var built = layout?.All.Count(t => HasShield(duty.Target, t)) ?? 0;
+        ColonyAiLog.Action(EntityManager, who, built >= total
+            ? $"{name} fits the last piece. The antimatter engine is fully assembled"
+            : $"{name} assembles a piece of the antimatter engine ({built}/{total})");
         return true;
     }
 
@@ -533,11 +565,13 @@ public sealed class ColonyDutySystem : EntitySystem
     // ------------------------------------------------------------------ AME layout
 
     /// <summary>
-    /// Picks the 3x3 area for the shielding: clear floor, touching the controller on one side.
+    /// Plans the shielding: a 3x3 block somewhere in the controller's room, plus a line of extra pieces back to the
+    /// controller. Rules: the room's doors stay clear, everything left over stays one connected walkable area, and
+    /// there must be enough parts. Prefers a block near the middle of the room, then a short link.
     /// </summary>
-    private List<Vector2i>? AmeSquare(EntityUid controller)
+    private AmeLayout? AmeLayoutFor(EntityUid controller)
     {
-        if (_ameSquares.TryGetValue(controller, out var cached))
+        if (_ameLayouts.TryGetValue(controller, out var cached))
             return cached;
 
         var xform = Transform(controller);
@@ -545,46 +579,191 @@ public sealed class ColonyDutySystem : EntitySystem
             return null;
 
         var ctl = _map.TileIndicesFor(grid, gridComp, xform.Coordinates);
-        Vector2i[] dirs = { new(0, -1), new(0, 1), new(1, 0), new(-1, 0) };
+        Vector2i[] dirs = { new(0, 1), new(0, -1), new(1, 0), new(-1, 0) };
+
+        // The room: walkable tiles reachable from the controller without going through a door.
+        var room = new HashSet<Vector2i>();
+        var doorFront = new HashSet<Vector2i>();
+        var queue = new Queue<Vector2i>();
         foreach (var d in dirs)
         {
-            var touch = ctl + d;
-            // Try squares that have the touching tile in the middle of an edge first, then on a corner.
-            var offsets = new List<Vector2i>();
-            for (var ox = -2; ox <= 0; ox++)
-            for (var oy = -2; oy <= 0; oy++)
-                offsets.Add(new Vector2i(ox, oy));
-
-            foreach (var o in offsets.OrderBy(o => Math.Abs(o.X + 1) + Math.Abs(o.Y + 1)))
+            var t = ctl + d;
+            if (Walkable(grid, gridComp, t))
             {
-                var corner = touch + o;
-                var tiles = new List<Vector2i>();
-                for (var x = 0; x < 3; x++)
-                for (var y = 0; y < 3; y++)
-                    tiles.Add(corner + new Vector2i(x, y));
-
-                if (tiles.Contains(ctl))
-                    continue;
-
-                if (tiles.All(t => HasShield(grid, t) || (IsFloor(grid, gridComp, t) && !IsBlocked(grid, gridComp, t))))
-                {
-                    // Index 4 is the centre: sort by row then column so it lands there.
-                    tiles = tiles.OrderBy(t => t.Y).ThenBy(t => t.X).ToList();
-                    _ameSquares[controller] = tiles;
-                    Log.Info($"AME shielding will go at {tiles[0]} to {tiles[8]} next to {ToPrettyString(controller)}");
-                    return tiles;
-                }
+                room.Add(t);
+                queue.Enqueue(t);
             }
         }
 
-        Log.Warning($"No clear 3x3 space for AME shielding next to {ToPrettyString(controller)}");
-        _ameSquares[controller] = null!;
+        while (queue.Count > 0 && room.Count < 400)
+        {
+            var t = queue.Dequeue();
+            foreach (var d in dirs)
+            {
+                var n = t + d;
+                if (IsDoor(grid, gridComp, n))
+                {
+                    doorFront.Add(t);
+                    continue;
+                }
+
+                if ((n - ctl).Length > 12 || room.Contains(n) || !Walkable(grid, gridComp, n))
+                    continue;
+
+                room.Add(n);
+                queue.Enqueue(n);
+            }
+        }
+
+        var parts = CountParts(xform.GridUid.Value);
+        var centroid = new Vector2(room.Average(t => (float) t.X), room.Average(t => (float) t.Y));
+
+        AmeLayout? best = null;
+        var bestScore = float.MaxValue;
+        foreach (var origin in room)
+        {
+            var square = new List<Vector2i>();
+            for (var y = 0; y < 3; y++)
+            for (var x = 0; x < 3; x++)
+                square.Add(origin + new Vector2i(x, y));
+
+            if (!square.All(t => room.Contains(t) && !doorFront.Contains(t)))
+                continue;
+
+            var link = LinkPath(ctl, square, room, doorFront);
+            if (link == null || 9 + link.Count > parts)
+                continue;
+
+            var layout = new AmeLayout { Square = square, Link = link };
+            if (!LeavesRoomConnected(room, doorFront, layout))
+                continue;
+
+            var middle = new Vector2(square[4].X, square[4].Y);
+            var score = link.Count + (middle - centroid).Length() * 2f;
+            if (score < bestScore)
+            {
+                bestScore = score;
+                best = layout;
+            }
+        }
+
+        _ameLayouts[controller] = best;
+        if (best == null)
+            Log.Warning($"No room to build AME shielding near {ToPrettyString(controller)} ({room.Count} tiles, {parts} parts)");
+        else
+            Log.Info($"AME shielding: block centred on {best.Square[4]}, {best.Link.Count} linking pieces, next to {ToPrettyString(controller)}");
+
+        return best;
+    }
+
+    /// <summary>Shortest line of free tiles from beside the controller to beside the block.</summary>
+    private static List<Vector2i>? LinkPath(Vector2i ctl, List<Vector2i> square, HashSet<Vector2i> room, HashSet<Vector2i> doorFront)
+    {
+        Vector2i[] dirs = { new(0, 1), new(0, -1), new(1, 0), new(-1, 0) };
+
+        // Already touching: no link needed.
+        if (dirs.Any(d => square.Contains(ctl + d)))
+            return new List<Vector2i>();
+
+        var prev = new Dictionary<Vector2i, Vector2i>();
+        var queue = new Queue<Vector2i>();
+        foreach (var d in dirs)
+        {
+            var t = ctl + d;
+            if (room.Contains(t) && !square.Contains(t) && !doorFront.Contains(t))
+            {
+                prev[t] = t;
+                queue.Enqueue(t);
+            }
+        }
+
+        while (queue.Count > 0)
+        {
+            var t = queue.Dequeue();
+            if (dirs.Any(d => square.Contains(t + d)))
+            {
+                // Walk back, then order it from the block's side to the controller's side.
+                var path = new List<Vector2i> { t };
+                while (prev[t] != t)
+                {
+                    t = prev[t];
+                    path.Add(t);
+                }
+
+                return path;
+            }
+
+            foreach (var d in dirs)
+            {
+                var n = t + d;
+                if (!room.Contains(n) || square.Contains(n) || doorFront.Contains(n) || prev.ContainsKey(n))
+                    continue;
+
+                prev[n] = t;
+                queue.Enqueue(n);
+            }
+        }
+
         return null;
     }
 
-    private List<Vector2i>? AmeSquareFor(EntityUid grid, Vector2i tile)
+    /// <summary>After building, can you still walk between every remaining part of the room, including its doors?</summary>
+    private static bool LeavesRoomConnected(HashSet<Vector2i> room, HashSet<Vector2i> doorFront, AmeLayout layout)
     {
-        return _ameSquares.Values.FirstOrDefault(s => s != null && s.Contains(tile));
+        Vector2i[] dirs = { new(0, 1), new(0, -1), new(1, 0), new(-1, 0) };
+        var left = room.Where(t => !layout.Contains(t)).ToHashSet();
+        if (left.Count == 0)
+            return false;
+
+        var start = doorFront.FirstOrDefault(left.Contains);
+        if (!left.Contains(start))
+            start = left.First();
+
+        var seen = new HashSet<Vector2i> { start };
+        var queue = new Queue<Vector2i>();
+        queue.Enqueue(start);
+        while (queue.Count > 0)
+        {
+            var t = queue.Dequeue();
+            foreach (var d in dirs)
+            {
+                var n = t + d;
+                if (left.Contains(n) && seen.Add(n))
+                    queue.Enqueue(n);
+            }
+        }
+
+        return seen.Count == left.Count;
+    }
+
+    private int CountParts(EntityUid grid)
+    {
+        var count = 0;
+        var query = EntityQueryEnumerator<MetaDataComponent, TransformComponent>();
+        while (query.MoveNext(out var uid, out var meta, out _))
+        {
+            if (meta.EntityPrototype?.ID == AmePartProto && _transform.GetGrid(uid) == grid)
+                count++;
+        }
+
+        return count;
+    }
+
+    private bool Walkable(EntityUid grid, MapGridComponent gridComp, Vector2i tile)
+    {
+        return IsFloor(grid, gridComp, tile) && !IsBlocked(grid, gridComp, tile) && !IsDoor(grid, gridComp, tile);
+    }
+
+    private bool IsDoor(EntityUid grid, MapGridComponent gridComp, Vector2i tile)
+    {
+        var anchored = _map.GetAnchoredEntitiesEnumerator(grid, gridComp, tile);
+        while (anchored.MoveNext(out var ent))
+        {
+            if (HasComp<DoorComponent>(ent))
+                return true;
+        }
+
+        return false;
     }
 
     private bool HasShield(EntityUid grid, Vector2i tile)
