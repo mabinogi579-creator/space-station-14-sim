@@ -11,7 +11,10 @@ public sealed partial class PathfindingSystem
     /// <summary>
     /// Maximum amount of nodes we're allowed to expand.
     /// </summary>
-    private const int NodeLimit = 512;
+    // Colony: raised from 512 so colonists can plan a route across the whole station (arrivals to
+    // engineering on Box is too far for 512). Searches are still split across ticks, so this only costs
+    // time on long trips.
+    private const int NodeLimit = 4096;
 
     private sealed class PathComparer : IComparer<ValueTuple<float, PathPoly>>
     {

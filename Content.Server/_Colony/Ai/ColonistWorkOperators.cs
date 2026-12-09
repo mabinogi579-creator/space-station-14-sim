@@ -82,6 +82,7 @@ public sealed partial class PickWorkSpotOperator : HTNOperator
             });
         }
 
+        ColonyAiLog.Info($"{_ent.ToPrettyString(owner)} could not find a way to {work.Department} from here");
         return (false, null);
     }
 }
