@@ -1,6 +1,9 @@
 # One-click test for the colony mood system. Run it by double-clicking test-mood.bat.
 param([string]$Scenario = "SmallCrew", [string]$Map = "Box")
 Set-Location $PSScriptRoot
+# Prefer a per-user .NET SDK (installed without admin) over an older system-wide one.
+$userDotnet = Join-Path $env:USERPROFILE '.dotnet'
+if (Test-Path (Join-Path $userDotnet 'dotnet.exe')) { $env:DOTNET_ROOT = $userDotnet; $env:Path = "$userDotnet;$env:Path" }
 
 Write-Host "1/3 Stopping any old server or client..." -ForegroundColor Cyan
 Get-Process Content.Server, Content.Client -ErrorAction SilentlyContinue | Stop-Process -Force
