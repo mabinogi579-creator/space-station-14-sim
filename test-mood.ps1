@@ -33,8 +33,8 @@ Write-Host "3/3 Starting the server. The game window opens as soon as the server
 Write-Host "    The map is chosen in play.bat (Box, or BoxColony with the expanded dorms)." -ForegroundColor Cyan
 Write-Host "    Join the round, then open the in-game console and try:" -ForegroundColor Cyan
 Write-Host "      setsatiation Hunger 80   (expect: Hungry -10)" -ForegroundColor Cyan
-Write-Host "      setsatiation Rest 20     (expect: Tired -10)" -ForegroundColor Cyan
-Write-Host "      setsatiation Rest 5      (expect: Exhausted -25)" -ForegroundColor Cyan
+Write-Host "      colonyneed Rest 20       (energy low: Tired -10, walks slower, finds a chair for a break)" -ForegroundColor Cyan
+Write-Host "      colonyneed Rest 5        (Exhausted -25, even slower)" -ForegroundColor Cyan
 Write-Host "    Mood lines appear below within a second or two. Errors show in red." -ForegroundColor Cyan
 Write-Host "    Press Ctrl+C in this window to stop the server. Full log: server.log" -ForegroundColor Cyan
 Write-Host ""

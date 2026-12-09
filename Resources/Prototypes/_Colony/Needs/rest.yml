@@ -1,3 +1,8 @@
+# Energy (the need is still called "Rest" inside the code and in commands like "colonyneed Rest 20").
+# It drains while a colonist is up and about (later: while they work) and comes back during downtime:
+# taking a break on a chair, or having fun. Low energy means a Tired mood penalty and walking slower.
+# There is no sleeping and no beds needed.
+
 - type: alertCategory
   id: Rest
 
@@ -7,7 +12,7 @@
 
 - type: satiation
   id: NormalSatiationRest
-  baseChangeRate: -0.03 # about 55 minutes from full to empty. Make this bigger (-0.5) to test quickly
+  baseChangeRate: -0.05 # about 33 minutes from full to empty (Tired after ~23). Make this bigger (-0.5) to test quickly
   maximumValue: 100
   alertCategory: Rest
   thresholds:

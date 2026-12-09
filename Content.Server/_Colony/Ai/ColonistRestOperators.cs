@@ -12,7 +12,6 @@ using Content.Shared.Buckle.Components;
 using Content.Shared.Nutrition.Components;
 using Content.Shared.Nutrition.EntitySystems;
 using Content.Shared.Nutrition.Prototypes;
-using Content.Shared.Standing;
 using Robust.Shared.GameObjects;
 using Robust.Shared.Map;
 using Robust.Shared.Prototypes;
@@ -25,8 +24,8 @@ internal static class ColonyRest
     public static readonly ProtoId<SatiationTypePrototype> Rest = "Rest";
     public static readonly ProtoId<SatiationTypePrototype> Recreation = "Recreation";
 
-    public static readonly ProtoId<ThoughtPrototype> SleptInBed = "ThoughtSleptInBed";
-    public static readonly ProtoId<ThoughtPrototype> SleptOnFloor = "ThoughtSleptOnFloor";
+    public static readonly ProtoId<ThoughtPrototype> SatDownBreak = "ThoughtSatDownBreak";
+    public static readonly ProtoId<ThoughtPrototype> QuickBreather = "ThoughtQuickBreather";
     public static readonly ProtoId<ThoughtPrototype> HadFun = "ThoughtHadFun";
     public static readonly ProtoId<ThoughtPrototype> Chatted = "ThoughtChatted";
 
@@ -61,18 +60,19 @@ internal static class ColonyRest
 }
 
 /// <summary>
-/// Finds somewhere to sleep: a free bed if there is one, otherwise the colonist just drops where they are.
-/// Sets "TargetCoordinates", "TargetPathfind" and "Seat" (the bed, or invalid).
+/// Finds somewhere to take a break: a free chair, stool, bench or sofa nearby. If there is none, the colonist
+/// just leans against something where they are. Sets "TargetCoordinates", "TargetPathfind" and "Seat".
 /// </summary>
-public sealed partial class PickRestSpotOperator : HTNOperator
+public sealed partial class PickBreakSpotOperator : HTNOperator
 {
     [Dependency] private IEntityManager _ent = default!;
     [Dependency] private EntityLookupSystem _lookup = default!;
     [Dependency] private PathfindingSystem _pathfinding = default!;
     [Dependency] private IRobustRandom _random = default!;
     [Dependency] private SharedBuckleSystem _buckle = default!;
+    [Dependency] private SharedTransformSystem _transform = default!;
 
-    private static readonly string[] BedWords = { "Bed", "Cot", "Mattress", "Bunk" };
+    private static readonly string[] SeatWords = { "Chair", "Stool", "Bench", "Sofa", "Couch", "Seat" };
 
     public override async Task<(bool Valid, Dictionary<string, object>? Effects)> Plan(NPCBlackboard blackboard,
         CancellationToken cancelToken)
@@ -84,45 +84,45 @@ public sealed partial class PickRestSpotOperator : HTNOperator
         _buckle.TryUnbuckle(owner, owner, popup: false);
 
         var straps = new HashSet<Entity<StrapComponent>>();
-        _lookup.GetEntitiesInRange(coords, 80f, straps);
+        _lookup.GetEntitiesInRange(coords, 30f, straps);
 
-        var beds = new List<Entity<StrapComponent>>();
+        var seats = new List<Entity<StrapComponent>>();
         foreach (var strap in straps)
         {
-            if (!strap.Comp.Enabled || strap.Comp.BuckledEntities.Count > 0 || ColonyAiLog.ClaimedByOther(strap.Owner, owner, 180_000))
+            if (!strap.Comp.Enabled || strap.Comp.BuckledEntities.Count > 0 || ColonyAiLog.ClaimedByOther(strap.Owner, owner, 120_000))
                 continue;
 
             var id = _ent.GetComponent<MetaDataComponent>(strap.Owner).EntityPrototype?.ID ?? string.Empty;
-            if (BedWords.Any(w => id.Contains(w, StringComparison.OrdinalIgnoreCase)))
-                beds.Add(strap);
+            if (SeatWords.Any(w => id.Contains(w, StringComparison.OrdinalIgnoreCase)))
+                seats.Add(strap);
         }
 
-        var kinds = string.Join(", ", straps.Select(s => _ent.GetComponent<MetaDataComponent>(s.Owner).EntityPrototype?.ID ?? "?").Distinct().Take(12));
-        ColonyAiLog.Info($"{_ent.ToPrettyString(owner)} sees {straps.Count} straps nearby, {beds.Count} free beds. Kinds: {kinds}");
-        _random.Shuffle(beds);
+        // Prefer seats close by: nobody walks across the station for a five minute break.
+        var here = _transform.GetWorldPosition(owner);
+        seats = seats.OrderBy(x => _random.NextFloat(0f, 4f) + (_transform.GetWorldPosition(x.Owner) - here).Length()).ToList();
 
         var tried = 0;
-        foreach (var bed in beds)
+        foreach (var seat in seats)
         {
             if (tried++ >= 4)
                 break;
 
-            var spot = _ent.GetComponent<TransformComponent>(bed.Owner).Coordinates;
+            var spot = _ent.GetComponent<TransformComponent>(seat.Owner).Coordinates;
             var path = await _pathfinding.GetPath(owner, coords, spot, 1f, cancelToken, _pathfinding.GetFlags(blackboard));
             if (path.Result != PathResult.Path)
                 continue;
 
-            ColonyAiLog.Claim(bed.Owner, owner);
-            ColonyAiLog.Info($"{_ent.ToPrettyString(owner)} heading to a bed to sleep");
+            ColonyAiLog.Claim(seat.Owner, owner);
+            ColonyAiLog.Info($"{_ent.ToPrettyString(owner)} heading to {_ent.ToPrettyString(seat.Owner)} for a break");
             return (true, new Dictionary<string, object>
             {
                 { "TargetCoordinates", spot },
                 { "TargetPathfind", path },
-                { "Seat", bed.Owner },
+                { "Seat", seat.Owner },
             });
         }
 
-        ColonyAiLog.Info($"{_ent.ToPrettyString(owner)} found no free bed, sleeping on the spot");
+        ColonyAiLog.Info($"{_ent.ToPrettyString(owner)} found no free seat, taking a breather on the spot");
         return (true, new Dictionary<string, object>
         {
             { "TargetCoordinates", coords },
@@ -132,25 +132,25 @@ public sealed partial class PickRestSpotOperator : HTNOperator
 }
 
 /// <summary>
-/// Sleeps: climbs into the bed (if any) and slowly refills Rest. A bed restores it much faster than the floor.
-/// Keeps going until rested or five minutes have passed.
+/// Takes a break: sits down (if there is a seat) and slowly gets their energy back. Sitting recovers faster than
+/// standing around. Ends when they feel fresh again or after a few minutes.
 /// </summary>
-public sealed partial class ColonistSleepOperator : HTNOperator
+public sealed partial class ColonistBreakOperator : HTNOperator
 {
     [Dependency] private IEntityManager _ent = default!;
     [Dependency] private SharedBuckleSystem _buckle = default!;
-    [Dependency] private StandingStateSystem _standing = default!;
 
-    private sealed class SleepState
+    private sealed class BreakState
     {
-        public float Slept;
+        public float Elapsed;
         public float Pending;
-        public float NextSnore = 6f;
-        public bool Bed;
+        public float NextNoise = 8f;
+        public bool Seated;
         public long Last;
     }
 
-    private static readonly Dictionary<EntityUid, SleepState> States = new();
+    private static readonly Dictionary<EntityUid, BreakState> States = new();
+    private static readonly string[] Noises = { "*yawns*", "*sighs*", "*stretches*", "*rubs their eyes*" };
 
     public override async Task<(bool Valid, Dictionary<string, object>? Effects)> Plan(NPCBlackboard blackboard,
         CancellationToken cancelToken)
@@ -166,28 +166,28 @@ public sealed partial class ColonistSleepOperator : HTNOperator
 
         if (!States.TryGetValue(owner, out var s) || now - s.Last > 2000)
         {
-            s = new SleepState();
+            s = new BreakState();
             States[owner] = s;
 
+            var seatName = string.Empty;
             if (blackboard.TryGetValue<EntityUid>("Seat", out var seat, _ent) && seat.IsValid() && _ent.EntityExists(seat))
-                s.Bed = _buckle.TryBuckle(owner, owner, seat, popup: false);
+            {
+                s.Seated = _buckle.TryBuckle(owner, owner, seat, popup: false);
+                seatName = ColonyAiLog.NameOf(_ent, seat);
+            }
 
-            // No bed: lie down flat using the game's own lying-down state.
-            if (!s.Bed)
-                _standing.Down(owner, playSound: false, dropHeldItems: false);
-
-            ColonyAiLog.Action(_ent, owner, s.Bed ? $"{who} lies down in a bed to sleep" : $"{who} dozes off on the floor");
+            ColonyAiLog.Action(_ent, owner, s.Seated ? $"{who} sits down on the {seatName} for a break" : $"{who} leans back and takes a breather");
         }
 
         s.Last = now;
-        s.Slept += frameTime;
-        ColonyRest.Fill(_ent, owner, ColonyRest.Rest, ref s.Pending, s.Bed ? 0.6f : 0.25f, frameTime);
+        s.Elapsed += frameTime;
+        ColonyRest.Fill(_ent, owner, ColonyRest.Rest, ref s.Pending, s.Seated ? 0.5f : 0.3f, frameTime);
 
-        s.NextSnore -= frameTime;
-        if (s.NextSnore <= 0f)
+        s.NextNoise -= frameTime;
+        if (s.NextNoise <= 0f)
         {
-            s.NextSnore = 12f;
-            ColonyAiLog.Sound(_ent, owner, "*zzz*");
+            s.NextNoise = 20f;
+            ColonyAiLog.Sound(_ent, owner, Noises[(int) (now / 1000 % Noises.Length)]);
         }
 
         var value = ColonyRest.Value(_ent, owner, ColonyRest.Rest);
@@ -197,11 +197,10 @@ public sealed partial class ColonistSleepOperator : HTNOperator
             return HTNOperatorStatus.Failed;
         }
 
-        if (value.Value >= 95f || s.Slept > 300f)
+        if (value.Value >= 90f || s.Elapsed > 240f)
         {
-            ColonyRest.Thought(_ent, owner, s.Bed ? ColonyRest.SleptInBed : ColonyRest.SleptOnFloor);
-            ColonyAiLog.Action(_ent, owner, $"{who} wakes up");
-            _standing.Stand(owner);
+            ColonyRest.Thought(_ent, owner, s.Seated ? ColonyRest.SatDownBreak : ColonyRest.QuickBreather);
+            ColonyAiLog.Action(_ent, owner, $"{who} gets back to it, feeling refreshed");
             States.Remove(owner);
             return HTNOperatorStatus.Finished;
         }
@@ -302,6 +301,7 @@ public sealed partial class ColonistPlayOperator : HTNOperator
         public float Played;
         public float Pending;
         public float OtherPending;
+        public float RestPending;
         public float NextNoise = 3f;
         public bool Social;
         public long Last;
@@ -339,6 +339,8 @@ public sealed partial class ColonistPlayOperator : HTNOperator
         s.Last = now;
         s.Played += frameTime;
         ColonyRest.Fill(_ent, owner, ColonyRest.Recreation, ref s.Pending, s.Social ? 0.5f : 0.9f, frameTime);
+        // Free time is also downtime: having fun slowly gets some energy back.
+        ColonyRest.Fill(_ent, owner, ColonyRest.Rest, ref s.RestPending, 0.2f, frameTime);
 
         if (s.Social)
             ColonyRest.Fill(_ent, target, ColonyRest.Recreation, ref s.OtherPending, 0.5f, frameTime);

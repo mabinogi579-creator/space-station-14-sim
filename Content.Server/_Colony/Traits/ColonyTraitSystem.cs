@@ -1,6 +1,9 @@
 using Content.Shared._Colony.Traits;
 using Content.Shared.Movement.Components;
 using Content.Shared.Movement.Systems;
+using Content.Shared.Nutrition.Components;
+using Content.Shared.Nutrition.EntitySystems;
+using Content.Shared.Nutrition.Prototypes;
 using Robust.Shared.Prototypes;
 using Robust.Shared.Random;
 
@@ -14,6 +17,17 @@ public sealed class ColonyTraitSystem : EntitySystem
 {
     [Dependency] private IRobustRandom _random = default!;
     [Dependency] private MovementSpeedModifierSystem _speed = default!;
+    [Dependency] private SatiationSystem _satiation = default!;
+
+    private static readonly ProtoId<SatiationTypePrototype> Energy = "Rest";
+    private const float TiredBelow = 30f;
+    private const float ExhaustedBelow = 10f;
+    private const float TiredSpeed = 0.9f;
+    private const float ExhaustedSpeed = 0.8f;
+
+    // 0 = fine, 1 = tired, 2 = exhausted. Speed is only refreshed when this changes.
+    private readonly Dictionary<EntityUid, int> _tiredLevel = new();
+    private float _nextTiredCheck;
 
     public override void Initialize()
     {
@@ -35,7 +49,50 @@ public sealed class ColonyTraitSystem : EntitySystem
             run *= trait.RunSpeed;
         }
 
-        args.ModifySpeed(walk, run);
+        var tired = TiredSpeedMultiplier(uid);
+        args.ModifySpeed(walk * tired, run * tired);
+    }
+
+    public override void Update(float frameTime)
+    {
+        base.Update(frameTime);
+        _nextTiredCheck -= frameTime;
+        if (_nextTiredCheck > 0f)
+            return;
+
+        _nextTiredCheck = 2f;
+        var query = EntityQueryEnumerator<ColonyTraitsComponent, SatiationComponent>();
+        while (query.MoveNext(out var uid, out _, out var sat))
+        {
+            var level = TiredLevel((uid, sat));
+            if (_tiredLevel.TryGetValue(uid, out var old) && old == level)
+                continue;
+
+            _tiredLevel[uid] = level;
+            _speed.RefreshMovementSpeedModifiers(uid);
+        }
+    }
+
+    private int TiredLevel(Entity<SatiationComponent> ent)
+    {
+        var value = _satiation.GetValueOrNull(ent, Energy);
+        if (value is not { } v)
+            return 0;
+
+        return v < ExhaustedBelow ? 2 : v < TiredBelow ? 1 : 0;
+    }
+
+    private float TiredSpeedMultiplier(EntityUid uid)
+    {
+        if (!TryComp(uid, out SatiationComponent? sat))
+            return 1f;
+
+        return TiredLevel((uid, sat)) switch
+        {
+            2 => ExhaustedSpeed,
+            1 => TiredSpeed,
+            _ => 1f,
+        };
     }
 
     /// <summary>Gives a colonist one or two random traits that do not clash.</summary>

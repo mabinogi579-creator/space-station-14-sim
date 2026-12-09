@@ -1,5 +1,5 @@
 # The base brain every colonist gets.
-# Order of priority: eat, drink, sleep, have fun, then wander.
+# Order of priority: eat, drink, take a break when tired, have fun, then wander.
 #
 # Eating tries three things in turn:
 #  1. food or a drink lying around in the open,
@@ -17,7 +17,7 @@
           task: ColonistDrinkCompound
     - tasks:
         - !type:HTNCompoundTask
-          task: ColonistSleepCompound
+          task: ColonistBreakCompound
     - tasks:
         - !type:HTNCompoundTask
           task: ColonistRecreationCompound
@@ -184,9 +184,10 @@
           operator: !type:WaitOperator
             key: IdleTime
 
-# Tired: find a bed (or drop on the floor), sleep until rested, then get up.
+# Tired: find a chair, stool or bench nearby (or just lean where they are), take a break until
+# refreshed, then get up and carry on.
 - type: htnCompound
-  id: ColonistSleepCompound
+  id: ColonistBreakCompound
   branches:
     - preconditions:
         - !type:SatiationPrecondition
@@ -194,7 +195,7 @@
           below: Tired
       tasks:
         - !type:HTNPrimitiveTask
-          operator: !type:PickRestSpotOperator
+          operator: !type:PickBreakSpotOperator
         - !type:HTNPrimitiveTask
           operator: !type:MoveToOperator
             pathfindInPlanning: true
@@ -203,7 +204,7 @@
             pathfindKey: TargetPathfind
             rangeKey: MeleeRange
         - !type:HTNPrimitiveTask
-          operator: !type:ColonistSleepOperator
+          operator: !type:ColonistBreakOperator
         - !type:HTNPrimitiveTask
           operator: !type:ColonistStandUpOperator
 
