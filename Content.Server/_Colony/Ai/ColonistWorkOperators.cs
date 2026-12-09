@@ -1,0 +1,175 @@
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using Content.Server.NPC;
+using Content.Server.NPC.HTN;
+using Content.Server.NPC.HTN.PrimitiveTasks;
+using Content.Server.NPC.HTN.Preconditions;
+using Content.Server.NPC.Pathfinding;
+using Content.Server._Colony.Traits;
+using Content.Server._Colony.Work;
+using Content.Shared.Nutrition.Components;
+using Content.Shared.Nutrition.EntitySystems;
+using Robust.Shared.GameObjects;
+using Robust.Shared.Map;
+using Robust.Shared.Random;
+using Robust.Shared.Timing;
+
+namespace Content.Server._Colony.Ai;
+
+/// <summary>True when the colonist has somewhere in their department to work.</summary>
+public sealed partial class HasWorkPostPrecondition : HTNPrecondition
+{
+    [Dependency] private IEntityManager _ent = default!;
+
+    public override bool IsMet(NPCBlackboard blackboard)
+    {
+        var owner = blackboard.GetValue<EntityUid>(NPCBlackboard.Owner);
+        return _ent.TryGetComponent(owner, out ColonyWorkComponent? work) && work.Posts.Count > 0;
+    }
+}
+
+/// <summary>
+/// Picks somewhere in the colonist's department to work next: usually a desk, console or machine near
+/// their post, sometimes just a spot on the department floor. Sets "TargetCoordinates", "TargetPathfind"
+/// and "WorkTarget".
+/// </summary>
+public sealed partial class PickWorkSpotOperator : HTNOperator
+{
+    [Dependency] private IEntityManager _ent = default!;
+    [Dependency] private PathfindingSystem _pathfinding = default!;
+    [Dependency] private IRobustRandom _random = default!;
+
+    public override async Task<(bool Valid, Dictionary<string, object>? Effects)> Plan(NPCBlackboard blackboard,
+        CancellationToken cancelToken)
+    {
+        var owner = blackboard.GetValue<EntityUid>(NPCBlackboard.Owner);
+        if (!_ent.TryGetComponent(owner, out ColonyWorkComponent? work) ||
+            !blackboard.TryGetValue<EntityCoordinates>(NPCBlackboard.OwnerCoordinates, out var coords, _ent))
+        {
+            return (false, null);
+        }
+
+        var stations = work.Stations
+            .Where(s => _ent.EntityExists(s) && s != work.LastTarget && !ColonyAiLog.ClaimedByOther(s, owner, 60_000))
+            .ToList();
+        var posts = work.Posts.Where(p => _ent.EntityExists(p)).ToList();
+        _random.Shuffle(stations);
+        _random.Shuffle(posts);
+
+        // Mostly desks and machines, now and then just a spot on the department floor.
+        var options = _random.Prob(0.7f) ? stations.Concat(posts) : posts.Concat(stations);
+
+        var tried = 0;
+        foreach (var target in options)
+        {
+            if (tried++ >= 4)
+                break;
+
+            var spot = _ent.GetComponent<TransformComponent>(target).Coordinates;
+            var path = await _pathfinding.GetPath(owner, coords, spot, 1.5f, cancelToken, _pathfinding.GetFlags(blackboard));
+            if (path.Result != PathResult.Path)
+                continue;
+
+            if (work.Stations.Contains(target))
+                ColonyAiLog.Claim(target, owner);
+
+            return (true, new Dictionary<string, object>
+            {
+                { "TargetCoordinates", spot },
+                { "TargetPathfind", path },
+                { "WorkTarget", target },
+            });
+        }
+
+        return (false, null);
+    }
+}
+
+/// <summary>
+/// "Works" at the chosen spot for a while: for now that means standing at the desk or machine. Working tires
+/// them out faster than idling. When real job behaviour exists, it plugs in here.
+/// </summary>
+public sealed partial class ColonistWorkOperator : HTNOperator
+{
+    [Dependency] private IEntityManager _ent = default!;
+    [Dependency] private IGameTiming _timing = default!;
+    [Dependency] private IRobustRandom _random = default!;
+
+    /// <summary>Extra energy used per second while working, on top of the normal drain.</summary>
+    private const float WorkDrain = 0.03f;
+
+    private sealed class WorkState
+    {
+        public float Elapsed;
+        public float Duration;
+        public float Pending;
+        public long Last;
+    }
+
+    private static readonly Dictionary<EntityUid, WorkState> States = new();
+
+    public override async Task<(bool Valid, Dictionary<string, object>? Effects)> Plan(NPCBlackboard blackboard,
+        CancellationToken cancelToken)
+    {
+        return (true, null);
+    }
+
+    public override HTNOperatorStatus Update(NPCBlackboard blackboard, float frameTime)
+    {
+        var owner = blackboard.GetValue<EntityUid>(NPCBlackboard.Owner);
+        if (!_ent.TryGetComponent(owner, out ColonyWorkComponent? work))
+            return HTNOperatorStatus.Failed;
+
+        var now = Environment.TickCount64;
+        if (!States.TryGetValue(owner, out var s) || now - s.Last > 2000)
+        {
+            var useTime = _ent.System<ColonyTraitSystem>().UseTimeMultiplier(owner);
+            s = new WorkState { Duration = _random.NextFloat(20f, 60f) * useTime };
+            States[owner] = s;
+            AnnounceStart(owner, work, blackboard);
+        }
+
+        s.Last = now;
+        s.Elapsed += frameTime;
+
+        // Drain energy a little faster while on the job.
+        s.Pending -= WorkDrain * frameTime;
+        if (s.Pending <= -0.5f)
+        {
+            if (_ent.TryGetComponent(owner, out SatiationComponent? sat))
+                _ent.System<SatiationSystem>().ModifyValue(new Entity<SatiationComponent>(owner, sat), ColonyRest.Rest, s.Pending);
+
+            s.Pending = 0f;
+        }
+
+        if (s.Elapsed < s.Duration)
+            return HTNOperatorStatus.Continuing;
+
+        work.LastWorked = _timing.CurTime;
+        States.Remove(owner);
+        return HTNOperatorStatus.Finished;
+    }
+
+    private void AnnounceStart(EntityUid owner, ColonyWorkComponent work, NPCBlackboard blackboard)
+    {
+        var who = ColonyAiLog.NameOf(_ent, owner);
+        blackboard.TryGetValue<EntityUid>("WorkTarget", out var target, _ent);
+        var isStation = target.IsValid() && work.Stations.Contains(target);
+
+        // Coming back after a while away (food, a break, fun): say so.
+        if (work.LastWorked == TimeSpan.Zero || _timing.CurTime - work.LastWorked > TimeSpan.FromSeconds(90))
+        {
+            ColonyAiLog.Action(_ent, owner, work.LastWorked == TimeSpan.Zero
+                ? $"{who} starts their shift in {work.Department}"
+                : $"{who} heads back to work in {work.Department}");
+        }
+        else if (isStation && target != work.LastTarget && _random.Prob(0.3f))
+        {
+            ColonyAiLog.Action(_ent, owner, $"{who} busies themselves at the {ColonyAiLog.NameOf(_ent, target)}");
+        }
+
+        if (target.IsValid())
+            work.LastTarget = target;
+    }
+}

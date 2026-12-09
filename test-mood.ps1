@@ -35,6 +35,7 @@ Write-Host "    Join the round, then open the in-game console and try:" -Foregro
 Write-Host "      setsatiation Hunger 80   (expect: Hungry -10)" -ForegroundColor Cyan
 Write-Host "      colonyneed Rest 20       (energy low: Tired -10, walks slower, finds a chair for a break)" -ForegroundColor Cyan
 Write-Host "      colonyneed Rest 5        (Exhausted -25, even slower)" -ForegroundColor Cyan
+Write-Host "    Colonists now head to their own departments to work (watch the Colony Log for 'starts their shift in ...')." -ForegroundColor Cyan
 Write-Host "    Mood lines appear below within a second or two. Errors show in red." -ForegroundColor Cyan
 Write-Host "    Press Ctrl+C in this window to stop the server. Full log: server.log" -ForegroundColor Cyan
 Write-Host ""

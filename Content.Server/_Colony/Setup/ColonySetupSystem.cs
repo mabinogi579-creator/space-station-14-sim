@@ -1,6 +1,7 @@
 using Content.Server.GameTicking;
 using Content.Server.NPC.HTN;
 using Content.Server._Colony.Traits;
+using Content.Server._Colony.Work;
 using Content.Server.NPC.Systems;
 using Content.Shared._Colony.Diet;
 using Content.Shared._Colony.Setup;
@@ -30,6 +31,7 @@ public sealed class ColonySetupSystem : EntitySystem
 
     [Dependency] private NPCSystem _npc = default!;
     [Dependency] private ColonyTraitSystem _traits = default!;
+    [Dependency] private ColonyWorkSystem _work = default!;
 
     private bool _crewSpawned;
     private EntityUid? _firstColonist;
@@ -107,6 +109,7 @@ public sealed class ColonySetupSystem : EntitySystem
                 else
                     Log.Warning("ColonyNeedsGrant prototype missing, colonists get no Recreation need.");
                 _traits.Assign(mob.Value);
+                _work.AssignPost(mob.Value, job, station);
 
                 // Give them a brain: eat when hungry, otherwise wander.
                 var brain = EnsureComp<HTNComponent>(mob.Value);

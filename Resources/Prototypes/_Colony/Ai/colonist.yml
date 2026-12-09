@@ -1,5 +1,5 @@
 # The base brain every colonist gets.
-# Order of priority: eat, drink, take a break when tired, have fun, then wander.
+# Order of priority: eat, drink, take a break when tired, have fun, work in their department, then wander.
 #
 # Eating tries three things in turn:
 #  1. food or a drink lying around in the open,
@@ -21,6 +21,9 @@
     - tasks:
         - !type:HTNCompoundTask
           task: ColonistRecreationCompound
+    - tasks:
+        - !type:HTNCompoundTask
+          task: ColonistWorkCompound
     - tasks:
         - !type:HTNCompoundTask
           task: IdleCompound
@@ -228,3 +231,23 @@
             rangeKey: InteractRange
         - !type:HTNPrimitiveTask
           operator: !type:ColonistPlayOperator
+
+# On shift: go to something in their department (a desk, console, machine, or just a spot on the floor),
+# work there for a while, then pick the next thing. Needs (food, drink, breaks, fun) come first.
+- type: htnCompound
+  id: ColonistWorkCompound
+  branches:
+    - preconditions:
+        - !type:HasWorkPostPrecondition
+      tasks:
+        - !type:HTNPrimitiveTask
+          operator: !type:PickWorkSpotOperator
+        - !type:HTNPrimitiveTask
+          operator: !type:MoveToOperator
+            pathfindInPlanning: true
+            removeKeyOnFinish: false
+            targetKey: TargetCoordinates
+            pathfindKey: TargetPathfind
+            rangeKey: InteractRange
+        - !type:HTNPrimitiveTask
+          operator: !type:ColonistWorkOperator
