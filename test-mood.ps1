@@ -12,10 +12,10 @@ Start-Sleep -Seconds 1
 Write-Host "2/3 Building (about 30 to 60 seconds)..." -ForegroundColor Cyan
 $sw = [System.Diagnostics.Stopwatch]::StartNew()
 # Only build the two programs we run (not the tests and tools in the same solution).
-dotnet build Content.Server\Content.Server.csproj *> build.log
+dotnet build Content.Server\Content.Server.csproj -c Tools *> build.log
 $serverOk = ($LASTEXITCODE -eq 0)
 if ($serverOk) {
-    dotnet build Content.Client\Content.Client.csproj *>> build.log
+    dotnet build Content.Client\Content.Client.csproj -c Tools *>> build.log
     $serverOk = ($LASTEXITCODE -eq 0)
 }
 Write-Host ("Build took {0:N0} seconds." -f $sw.Elapsed.TotalSeconds) -ForegroundColor DarkGray
@@ -47,13 +47,13 @@ $script:clientStarted = $false
 # The server runs in a hidden window, so stray key presses can never crash it.
 $server = Start-Process dotnet -WorkingDirectory $PSScriptRoot -WindowStyle Hidden -PassThru `
     -RedirectStandardOutput server.log -RedirectStandardError server.err `
-    -ArgumentList "run --project Content.Server --no-build -- --cvar game.map=$Map --cvar colony.scenario=$Scenario"
+    -ArgumentList "run --project Content.Server -c Tools --no-build -- --cvar game.map=$Map --cvar colony.scenario=$Scenario"
 
 function Show-Line($line) {
     if ($line -match "-> Ready" -and -not $script:clientStarted) {
         $script:clientStarted = $true
         Write-Host "Server is ready, starting the game window..." -ForegroundColor Cyan
-        Start-Process powershell -WorkingDirectory $PSScriptRoot -ArgumentList "-NoProfile", "-NoExit", "-Command", "dotnet run --project Content.Client --no-build 2>&1 | Tee-Object -FilePath client.log"
+        Start-Process powershell -WorkingDirectory $PSScriptRoot -ArgumentList "-NoProfile", "-NoExit", "-Command", "dotnet run --project Content.Client -c Tools --no-build 2>&1 | Tee-Object -FilePath client.log"
     }
     if ($line -match "\[ERRO\]|\[FATL\]") { Write-Host $line -ForegroundColor Red }
     elseif ($line -match "system\.mood|system\.colony|Server Version") { Write-Host $line -ForegroundColor Green }
