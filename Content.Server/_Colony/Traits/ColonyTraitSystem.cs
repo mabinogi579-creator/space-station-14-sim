@@ -1,3 +1,4 @@
+using Content.Server._Colony.Ai;
 using Content.Shared._Colony.Traits;
 using Content.Shared.Movement.Components;
 using Content.Shared.Movement.Systems;
@@ -28,6 +29,10 @@ public sealed class ColonyTraitSystem : EntitySystem
     // 0 = fine, 1 = tired, 2 = exhausted. Speed is only refreshed when this changes.
     private readonly Dictionary<EntityUid, int> _tiredLevel = new();
     private float _nextTiredCheck;
+
+    // Tired colonists yawn or sigh now and then (every 1-2 minutes) as a gentle reminder.
+    private readonly Dictionary<EntityUid, float> _nextTiredNoise = new();
+    private static readonly string[] TiredNoises = { "*yawns*", "*sighs*", "*stretches*", "*rubs their eyes*" };
 
     public override void Initialize()
     {
@@ -65,12 +70,36 @@ public sealed class ColonyTraitSystem : EntitySystem
         while (query.MoveNext(out var uid, out _, out var sat))
         {
             var level = TiredLevel((uid, sat));
+            TiredNoise(uid, level);
+
             if (_tiredLevel.TryGetValue(uid, out var old) && old == level)
                 continue;
 
             _tiredLevel[uid] = level;
             _speed.RefreshMovementSpeedModifiers(uid);
         }
+    }
+
+    private void TiredNoise(EntityUid uid, int level)
+    {
+        if (level == 0)
+        {
+            _nextTiredNoise.Remove(uid);
+            return;
+        }
+
+        // First reminder comes a little while after they get tired, not instantly.
+        if (!_nextTiredNoise.TryGetValue(uid, out var left))
+            left = _random.NextFloat(20f, 60f);
+
+        left -= 2f;
+        if (left <= 0f)
+        {
+            ColonyAiLog.Sound(EntityManager, uid, _random.Pick(TiredNoises));
+            left = level == 2 ? _random.NextFloat(45f, 90f) : _random.NextFloat(60f, 120f);
+        }
+
+        _nextTiredNoise[uid] = left;
     }
 
     private int TiredLevel(Entity<SatiationComponent> ent)

@@ -144,13 +144,11 @@ public sealed partial class ColonistBreakOperator : HTNOperator
     {
         public float Elapsed;
         public float Pending;
-        public float NextNoise = 8f;
         public bool Seated;
         public long Last;
     }
 
     private static readonly Dictionary<EntityUid, BreakState> States = new();
-    private static readonly string[] Noises = { "*yawns*", "*sighs*", "*stretches*", "*rubs their eyes*" };
 
     public override async Task<(bool Valid, Dictionary<string, object>? Effects)> Plan(NPCBlackboard blackboard,
         CancellationToken cancelToken)
@@ -183,12 +181,6 @@ public sealed partial class ColonistBreakOperator : HTNOperator
         s.Elapsed += frameTime;
         ColonyRest.Fill(_ent, owner, ColonyRest.Rest, ref s.Pending, s.Seated ? 0.5f : 0.3f, frameTime);
 
-        s.NextNoise -= frameTime;
-        if (s.NextNoise <= 0f)
-        {
-            s.NextNoise = 20f;
-            ColonyAiLog.Sound(_ent, owner, Noises[(int) (now / 1000 % Noises.Length)]);
-        }
 
         var value = ColonyRest.Value(_ent, owner, ColonyRest.Rest);
         if (value == null)
