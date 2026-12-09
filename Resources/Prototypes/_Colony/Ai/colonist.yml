@@ -232,11 +232,27 @@
         - !type:HTNPrimitiveTask
           operator: !type:ColonistPlayOperator
 
-# On shift: go to something in their department (a desk, console, machine, or just a spot on the floor),
+# On shift: do any real job task, otherwise go to something in their department (a desk, console, machine, or just a spot on the floor),
 # work there for a while, then pick the next thing. Needs (food, drink, breaks, fun) come first.
 - type: htnCompound
   id: ColonistWorkCompound
   branches:
+    # Real job tasks first (engineers: solars and the antimatter engine), see ColonyDutySystem.
+    - preconditions:
+        - !type:HasWorkPostPrecondition
+      tasks:
+        - !type:HTNPrimitiveTask
+          operator: !type:PickDutyOperator
+        - !type:HTNPrimitiveTask
+          operator: !type:MoveToOperator
+            pathfindInPlanning: true
+            removeKeyOnFinish: false
+            targetKey: TargetCoordinates
+            pathfindKey: TargetPathfind
+            rangeKey: InteractRange
+        - !type:HTNPrimitiveTask
+          operator: !type:ColonistDutyOperator
+    # Nothing urgent: hang around the department's desks and machines.
     - preconditions:
         - !type:HasWorkPostPrecondition
       tasks:

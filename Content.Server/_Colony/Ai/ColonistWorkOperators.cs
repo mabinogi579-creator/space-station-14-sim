@@ -174,3 +174,79 @@ public sealed partial class ColonistWorkOperator : HTNOperator
             work.LastTarget = target;
     }
 }
+
+/// <summary>
+/// Picks a real job task (see ColonyDutySystem), if there is one, and plans the walk there.
+/// Sets "TargetCoordinates", "TargetPathfind" and "Duty".
+/// </summary>
+public sealed partial class PickDutyOperator : HTNOperator
+{
+    [Dependency] private IEntityManager _ent = default!;
+    [Dependency] private PathfindingSystem _pathfinding = default!;
+
+    public override async Task<(bool Valid, Dictionary<string, object>? Effects)> Plan(NPCBlackboard blackboard,
+        CancellationToken cancelToken)
+    {
+        var owner = blackboard.GetValue<EntityUid>(NPCBlackboard.Owner);
+        if (!blackboard.TryGetValue<EntityCoordinates>(NPCBlackboard.OwnerCoordinates, out var coords, _ent))
+            return (false, null);
+
+        var duty = _ent.System<ColonyDutySystem>().FindDuty(owner);
+        if (duty == null)
+            return (false, null);
+
+        var path = await _pathfinding.GetPath(owner, coords, duty.Spot, 1.5f, cancelToken, _pathfinding.GetFlags(blackboard));
+        if (path.Result != PathResult.Path)
+        {
+            ColonyAiLog.Info($"{_ent.ToPrettyString(owner)} could not reach the spot for {duty.Kind}");
+            return (false, null);
+        }
+
+        ColonyAiLog.Info($"{_ent.ToPrettyString(owner)} heading off to do {duty.Kind}");
+        return (true, new Dictionary<string, object>
+        {
+            { "TargetCoordinates", duty.Spot },
+            { "TargetPathfind", path },
+            { "Duty", duty },
+        });
+    }
+}
+
+/// <summary>Spends the duty's time on it, then carries it out.</summary>
+public sealed partial class ColonistDutyOperator : HTNOperator
+{
+    [Dependency] private IEntityManager _ent = default!;
+
+    private static readonly Dictionary<EntityUid, (Duty Duty, float Elapsed, long Last)> States = new();
+
+    public override async Task<(bool Valid, Dictionary<string, object>? Effects)> Plan(NPCBlackboard blackboard,
+        CancellationToken cancelToken)
+    {
+        return (true, null);
+    }
+
+    public override HTNOperatorStatus Update(NPCBlackboard blackboard, float frameTime)
+    {
+        var owner = blackboard.GetValue<EntityUid>(NPCBlackboard.Owner);
+        if (!blackboard.TryGetValue<Duty>("Duty", out var duty, _ent))
+            return HTNOperatorStatus.Failed;
+
+        var now = Environment.TickCount64;
+        if (!States.TryGetValue(owner, out var s) || s.Duty != duty || now - s.Last > 2000)
+            s = (duty, 0f, now);
+
+        s.Elapsed += frameTime;
+        s.Last = now;
+        States[owner] = s;
+
+        if (s.Elapsed < duty.Duration)
+            return HTNOperatorStatus.Continuing;
+
+        States.Remove(owner);
+        var ok = _ent.System<ColonyDutySystem>().Perform(owner, duty);
+        if (_ent.TryGetComponent(owner, out ColonyWorkComponent? work))
+            work.LastWorked = IoCManager.Resolve<IGameTiming>().CurTime;
+
+        return ok ? HTNOperatorStatus.Finished : HTNOperatorStatus.Failed;
+    }
+}
