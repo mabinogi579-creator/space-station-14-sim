@@ -202,7 +202,6 @@ public sealed partial class PickDutyOperator : HTNOperator
             return (false, null);
         }
 
-        ColonyAiLog.Info($"{_ent.ToPrettyString(owner)} heading off to do {duty.Kind}");
         return (true, new Dictionary<string, object>
         {
             { "TargetCoordinates", duty.Spot },
@@ -210,6 +209,14 @@ public sealed partial class PickDutyOperator : HTNOperator
             { "DutyRange", duty.Range },
             { "Duty", duty },
         });
+    }
+
+    public override void Startup(NPCBlackboard blackboard)
+    {
+        base.Startup(blackboard);
+        var owner = blackboard.GetValue<EntityUid>(NPCBlackboard.Owner);
+        if (blackboard.TryGetValue<Duty>("Duty", out var duty, _ent))
+            _ent.System<ColonyDutySystem>().BeginDuty(owner, duty);
     }
 }
 
@@ -244,7 +251,9 @@ public sealed partial class ColonistDutyOperator : HTNOperator
             return HTNOperatorStatus.Continuing;
 
         States.Remove(owner);
-        var ok = _ent.System<ColonyDutySystem>().Perform(owner, duty);
+        var duties = _ent.System<ColonyDutySystem>();
+        var ok = duties.Perform(owner, duty);
+        duties.EndDuty(owner, duty, ok);
         if (_ent.TryGetComponent(owner, out ColonyWorkComponent? work))
             work.LastWorked = IoCManager.Resolve<IGameTiming>().CurTime;
 

@@ -1,6 +1,7 @@
 using System.Linq;
 using Content.Server.Ame.Components;
 using Content.Server.Ame.EntitySystems;
+using Content.Server.NPC.HTN;
 using Content.Server.Solar.Components;
 using Content.Server.Solar.EntitySystems;
 using Content.Server.Storage.EntitySystems;
@@ -46,6 +47,9 @@ public sealed class Duty
     /// <summary>For placing AME parts: the tile the part goes on.</summary>
     public Vector2i Tile;
 
+    /// <summary>For placing AME parts: the tile they stand on while doing it.</summary>
+    public Vector2i StandTile;
+
     /// <summary>How close to Spot they need to get. Small for "stand exactly here", larger for "reach this".</summary>
     public float Range = 1.5f;
 }
@@ -59,6 +63,7 @@ public sealed class ColonyDutySystem : EntitySystem
 {
     [Dependency] private AmeControllerSystem _ame = default!;
     [Dependency] private EntityLookupSystem _lookup = default!;
+    [Dependency] private HTNSystem _htn = default!;
     [Dependency] private EntityStorageSystem _storage = default!;
     [Dependency] private IGameTiming _timing = default!;
     [Dependency] private ItemSlotsSystem _slots = default!;
@@ -83,6 +88,17 @@ public sealed class ColonyDutySystem : EntitySystem
     /// <summary>Who is busy with what, so two engineers don't do the same thing.</summary>
     private readonly Dictionary<string, (EntityUid Who, TimeSpan Until)> _claims = new();
 
+    /// <summary>Duties being carried out right now, to give up on ones that take far too long.</summary>
+    private readonly Dictionary<EntityUid, (Duty Duty, TimeSpan Started)> _active = new();
+
+    /// <summary>Things a colonist recently gave up on, so they try something else for a bit.</summary>
+    private readonly Dictionary<(EntityUid, string), TimeSpan> _avoid = new();
+
+    private float _nextWatchdog;
+
+    /// <summary>On top of the duty's own time, how long walking there may take before they give up.</summary>
+    private static readonly TimeSpan GiveUpAfter = TimeSpan.FromSeconds(45);
+
     /// <summary>The 3x3 area chosen for each AME's shielding.</summary>
     private readonly Dictionary<EntityUid, List<Vector2i>> _ameSquares = new();
 
@@ -93,8 +109,79 @@ public sealed class ColonyDutySystem : EntitySystem
         {
             _claims.Clear();
             _ameSquares.Clear();
+            _active.Clear();
+            _avoid.Clear();
         });
     }
+
+    // ------------------------------------------------------------------ keeping track
+
+    /// <summary>Called when the colonist actually sets off to do a duty (not just while planning).</summary>
+    public void BeginDuty(EntityUid who, Duty duty)
+    {
+        _active[who] = (duty, _timing.CurTime);
+        Log.Info($"{ToPrettyString(who)} starts {duty.Kind}");
+    }
+
+    public void EndDuty(EntityUid who, Duty duty, bool ok)
+    {
+        _active.Remove(who);
+        if (!ok)
+        {
+            ReleaseFor(duty);
+            Avoid(who, duty);
+        }
+
+        Log.Info($"{ToPrettyString(who)} {(ok ? "finished" : "failed")} {duty.Kind}");
+    }
+
+    public override void Update(float frameTime)
+    {
+        base.Update(frameTime);
+        _nextWatchdog -= frameTime;
+        if (_nextWatchdog > 0f)
+            return;
+
+        _nextWatchdog = 2f;
+        var now = _timing.CurTime;
+        foreach (var (who, (duty, started)) in _active.ToList())
+        {
+            if (now - started < GiveUpAfter + TimeSpan.FromSeconds(duty.Duration))
+                continue;
+
+            _active.Remove(who);
+            ReleaseFor(duty);
+            Avoid(who, duty);
+
+            if (TryComp(who, out HTNComponent? htn) && htn.Plan != null)
+            {
+                _htn.ShutdownTask(htn.Plan.CurrentOperator, htn.Blackboard, HTNOperatorStatus.Failed);
+                _htn.ShutdownPlan(htn);
+            }
+
+            Log.Info($"{ToPrettyString(who)} gave up on {duty.Kind} after {(int) (now - started).TotalSeconds}s");
+        }
+    }
+
+    private static string KeyFor(Duty duty) => duty.Kind switch
+    {
+        DutyKind.AlignSolars => "solars",
+        DutyKind.OpenAmeCrate => $"crate{duty.Target}",
+        DutyKind.FetchAmePart or DutyKind.FetchAmeFuel => $"item{duty.Target}",
+        DutyKind.PlaceAmePart => $"tile{duty.Target}{duty.Tile}",
+        _ => "ame",
+    };
+
+    private void ReleaseFor(Duty duty)
+    {
+        Release(KeyFor(duty));
+        if (duty.Kind == DutyKind.PlaceAmePart)
+            Release($"stand{duty.Target}{duty.StandTile}");
+    }
+
+    private void Avoid(EntityUid who, Duty duty) => _avoid[(who, KeyFor(duty))] = _timing.CurTime + TimeSpan.FromSeconds(30);
+
+    private bool Avoiding(EntityUid who, string key) => _avoid.TryGetValue((who, key), out var until) && until > _timing.CurTime;
 
     // ------------------------------------------------------------------ finding work
 
@@ -237,18 +324,20 @@ public sealed class ColonyDutySystem : EntitySystem
             if (IsClaimedByOther($"tile{grid}{tile}", who))
                 continue;
 
-            var stand = StandingSpot(grid, gridComp, tile, square, missing);
+            var stand = StandingSpot(who, grid, gridComp, tile, square);
             if (stand == null)
                 continue;
 
             Claim($"tile{grid}{tile}", who, 60);
+            Claim($"stand{grid}{stand.Value}", who, 60);
             return new Duty
             {
                 Kind = DutyKind.PlaceAmePart,
                 Target = grid,
                 Tile = tile,
+                StandTile = stand.Value,
                 Spot = _map.GridTileToLocal(grid, gridComp, stand.Value),
-                Range = 0.4f,
+                Range = 0.6f,
                 Duration = 5f,
             };
         }
@@ -260,7 +349,7 @@ public sealed class ColonyDutySystem : EntitySystem
     /// Where to stand while building a piece: never inside the 3x3 itself (they'd end up standing on the next
     /// tile to build, or get walled in), up to two tiles away from the piece.
     /// </summary>
-    private Vector2i? StandingSpot(EntityUid grid, MapGridComponent gridComp, Vector2i tile, List<Vector2i> square, List<Vector2i> missing)
+    private Vector2i? StandingSpot(EntityUid who, EntityUid grid, MapGridComponent gridComp, Vector2i tile, List<Vector2i> square)
     {
         var options = new List<Vector2i>();
         for (var dx = -2; dx <= 2; dx++)
@@ -270,11 +359,27 @@ public sealed class ColonyDutySystem : EntitySystem
             if (dx * dx + dy * dy > 5 || square.Contains(n))
                 continue;
 
-            if (IsFloor(grid, gridComp, n) && !IsBlocked(grid, gridComp, n))
-                options.Add(n);
+            if (!IsFloor(grid, gridComp, n) || IsBlocked(grid, gridComp, n) || IsClaimedByOther($"stand{grid}{n}", who))
+                continue;
+
+            // Not a dead end: there must be a way out other than through the shielding.
+            if (!HasExit(grid, gridComp, n, square))
+                continue;
+
+            options.Add(n);
         }
 
         return options.Count == 0 ? null : options.OrderBy(n => (n - tile).LengthSquared).First();
+    }
+
+    private bool HasExit(EntityUid grid, MapGridComponent gridComp, Vector2i tile, List<Vector2i> square)
+    {
+        Vector2i[] dirs = { new(0, 1), new(0, -1), new(1, 0), new(-1, 0) };
+        return dirs.Count(d =>
+        {
+            var n = tile + d;
+            return !square.Contains(n) && IsFloor(grid, gridComp, n) && !IsBlocked(grid, gridComp, n);
+        }) >= 1;
     }
 
     // ------------------------------------------------------------------ doing work
@@ -310,10 +415,16 @@ public sealed class ColonyDutySystem : EntitySystem
             case DutyKind.FetchAmeFuel:
                 Release($"item{duty.Target}");
                 if (!Exists(duty.Target) || _container.IsEntityInContainer(duty.Target))
+                {
+                    Log.Info($"{ToPrettyString(who)} found {duty.Target} already taken");
                     return false;
+                }
 
                 if (!PickUp(who, duty.Target))
+                {
+                    Log.Info($"{ToPrettyString(who)} could not pick up {ToPrettyString(duty.Target)}");
                     return false;
+                }
 
                 ColonyAiLog.Action(EntityManager, who, duty.Kind == DutyKind.FetchAmePart
                     ? $"{name} picks up an AME part"
@@ -375,17 +486,27 @@ public sealed class ColonyDutySystem : EntitySystem
 
         var part = _hands.EnumerateHeld(who).FirstOrDefault(h => ProtoOf(h) == AmePartProto);
         if (!part.IsValid() || !TryComp(duty.Target, out MapGridComponent? gridComp))
+        {
+            Log.Info($"{ToPrettyString(who)} could not build: not holding an AME part");
             return false;
+        }
 
+        Release($"stand{duty.Target}{duty.StandTile}");
         if (HasShield(duty.Target, duty.Tile) || IsBlocked(duty.Target, gridComp, duty.Tile))
+        {
+            Log.Info($"{ToPrettyString(who)} could not build at {duty.Tile}: already built or blocked");
             return false;
+        }
 
-        // Nobody standing on it, or they'd be stuck inside the shielding.
+        // Nobody even partly on it, or they'd be stuck inside the shielding.
         var coords = _map.GridTileToLocal(duty.Target, gridComp, duty.Tile);
         var mobs = new HashSet<Entity<MobStateComponent>>();
-        _lookup.GetEntitiesInRange(coords, 0.45f, mobs);
+        _lookup.GetEntitiesInRange(coords, 0.85f, mobs);
         if (mobs.Count > 0)
+        {
+            Log.Info($"{ToPrettyString(who)} could not build at {duty.Tile}: {ToPrettyString(mobs.First().Owner)} is in the way");
             return false;
+        }
 
         Del(part);
         Spawn(AmeShielding, coords);
@@ -558,6 +679,9 @@ public sealed class ColonyDutySystem : EntitySystem
 
     private bool IsClaimedByOther(string key, EntityUid who)
     {
+        if (Avoiding(who, key))
+            return true;
+
         return _claims.TryGetValue(key, out var c) && c.Who != who && c.Until > _timing.CurTime && Exists(c.Who);
     }
 
