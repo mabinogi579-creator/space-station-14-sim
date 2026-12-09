@@ -324,3 +324,6 @@ error.glsl
 !/Content.Server/_Colony/Log/
 !/Content.Client/_Colony/Log/
 !/Content.Shared/_Colony/Log/
+
+# Colony test-run output
+server.err
