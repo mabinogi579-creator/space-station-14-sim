@@ -1,6 +1,9 @@
 using System.Linq;
 using System.Numerics;
+using Content.Server.Ame;
 using Content.Server.Ame.Components;
+using Content.Server.Power.Components;
+using Content.Shared.NodeContainer;
 using Content.Server.Ame.EntitySystems;
 using Content.Server.NPC.HTN;
 using Content.Server.Solar.Components;
@@ -36,6 +39,7 @@ public enum DutyKind
     FuelAme,
     EjectEmptyJar,
     StartAme,
+    CheckAme,
 }
 
 /// <summary>Where an AME's shielding goes: the 3x3 block, plus a line of extra pieces linking it to the controller.</summary>
@@ -118,6 +122,12 @@ public sealed class ColonyDutySystem : EntitySystem
 
     private float _nextWatchdog;
 
+    /// <summary>When each AME was last checked on by an engineer.</summary>
+    private readonly Dictionary<EntityUid, TimeSpan> _lastAmeCheck = new();
+
+    /// <summary>How often an engineer goes to look at a running AME.</summary>
+    private static readonly TimeSpan AmeCheckEvery = TimeSpan.FromMinutes(4);
+
     /// <summary>On top of the duty's own time, how long walking there may take before they give up.</summary>
     private static readonly TimeSpan GiveUpAfter = TimeSpan.FromSeconds(45);
 
@@ -133,6 +143,7 @@ public sealed class ColonyDutySystem : EntitySystem
             _ameLayouts.Clear();
             _active.Clear();
             _avoid.Clear();
+            _lastAmeCheck.Clear();
         });
     }
 
@@ -351,6 +362,14 @@ public sealed class ColonyDutySystem : EntitySystem
             return new Duty { Kind = DutyKind.StartAme, Target = controller.Value, Spot = ctlSpot, Range = ctlRange, Duration = 3f };
         }
 
+        // 5. Running: look in on it every few minutes.
+        if (!_lastAmeCheck.TryGetValue(controller.Value, out var last) || _timing.CurTime - last > AmeCheckEvery)
+        {
+            Claim("ame", who, 60);
+            _lastAmeCheck[controller.Value] = _timing.CurTime;
+            return new Duty { Kind = DutyKind.CheckAme, Target = controller.Value, Spot = ctlSpot, Range = ctlRange, Duration = 4f };
+        }
+
         return null;
     }
 
@@ -516,7 +535,26 @@ public sealed class ColonyDutySystem : EntitySystem
                 // 2 per core is the most the engine takes without becoming unstable. One 3x3 block is one core.
                 _ame.SetInjectionAmount(duty.Target, 2, who, ame);
                 _ame.SetInjecting(duty.Target, true, who, ame);
-                ColonyAiLog.Action(EntityManager, who, $"{name} fires up the antimatter engine. Power is flowing");
+                ColonyAiLog.Action(EntityManager, who, $"{name} fires up the antimatter engine");
+                Log.Info($"AME started: {AmeStatus(duty.Target, ame)}");
+
+                // Come back and check it's actually working in a minute.
+                _lastAmeCheck[duty.Target] = _timing.CurTime - AmeCheckEvery + TimeSpan.FromSeconds(60);
+                return true;
+            }
+
+            case DutyKind.CheckAme:
+            {
+                Release("ame");
+                if (!TryComp(duty.Target, out AmeControllerComponent? ame))
+                    return false;
+
+                var status = AmeStatus(duty.Target, ame);
+                Log.Info($"{ToPrettyString(who)} checked the AME: {status}");
+                var (cores, supply, fuel) = AmeReading(duty.Target, ame);
+                ColonyAiLog.Action(EntityManager, who, cores > 0 && supply > 0
+                    ? $"{name} checks the antimatter engine: {cores} core{(cores == 1 ? "" : "s")}, making {supply / 1000f:0} kW, fuel {fuel}"
+                    : $"{name} checks the antimatter engine and frowns. It isn't making any power");
                 return true;
             }
         }
@@ -582,6 +620,40 @@ public sealed class ColonyDutySystem : EntitySystem
         return _hands.TryPickupAnyHand(who, item, checkActionBlocker: false);
     }
 
+    /// <summary>Cores, power output (W) and fuel left, as the controller sees them.</summary>
+    private (int Cores, float Supply, string Fuel) AmeReading(EntityUid controller, AmeControllerComponent ame)
+    {
+        var cores = 0;
+        if (TryComp(controller, out NodeContainerComponent? nodes) && nodes.Nodes.TryGetValue("ame", out var node) &&
+            node.NodeGroup is AmeNodeGroup group)
+        {
+            cores = group.CoreCount;
+        }
+
+        var supply = TryComp(controller, out PowerSupplierComponent? supplier) ? supplier.MaxSupply : 0f;
+        var fuel = ame.FuelSlot.Item is { } jar && TryComp(jar, out AmeFuelContainerComponent? f)
+            ? $"{f.FuelAmount * 100 / Math.Max(1, f.FuelCapacity)}%"
+            : "none";
+        return (cores, supply, fuel);
+    }
+
+    /// <summary>Everything about the engine's state, for the server log.</summary>
+    private string AmeStatus(EntityUid controller, AmeControllerComponent ame)
+    {
+        var (cores, supply, fuel) = AmeReading(controller, ame);
+        var groupInfo = "no AME node group";
+        if (TryComp(controller, out NodeContainerComponent? nodes) && nodes.Nodes.TryGetValue("ame", out var node) &&
+            node.NodeGroup is AmeNodeGroup group)
+        {
+            groupInfo = $"group of {group.Nodes.Count} parts, master {(group.MasterController == controller ? "this controller" : ToPrettyString(group.MasterController))}";
+        }
+
+        var shields = EntityQuery<AmeShieldComponent>().Count();
+        var coreShields = EntityQuery<AmeShieldComponent>().Count(s => s.IsCore);
+        return $"injecting {ame.Injecting} at {ame.InjectionAmount}, cores {cores}, supply {supply:0} W, fuel {fuel}, " +
+               $"{groupInfo}, shielding pieces in the world {shields} (cores {coreShields})";
+    }
+
     // ------------------------------------------------------------------ AME layout
 
     /// <summary>
@@ -589,7 +661,7 @@ public sealed class ColonyDutySystem : EntitySystem
     /// controller. Rules: the room's doors stay clear, everything left over stays one connected walkable area, and
     /// there must be enough parts. Prefers a block near the middle of the room, then a short link.
     /// </summary>
-    private AmeLayout? AmeLayoutFor(EntityUid controller)
+    public AmeLayout? AmeLayoutFor(EntityUid controller)
     {
         if (_ameLayouts.TryGetValue(controller, out var cached))
             return cached;
