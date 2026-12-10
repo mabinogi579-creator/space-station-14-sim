@@ -16,6 +16,8 @@ using Content.Shared.Doors.Components;
 using Content.Shared.Hands.EntitySystems;
 using Content.Shared.Lock;
 using Content.Shared.Maps;
+using Content.Shared.Movement.Pulling.Components;
+using Content.Shared.Movement.Pulling.Systems;
 using Content.Shared.Mobs.Components;
 using Content.Shared.Physics;
 using Content.Shared.Roles;
@@ -40,6 +42,8 @@ public enum DutyKind
     EjectEmptyJar,
     StartAme,
     CheckAme,
+    GrabAmeController,
+    HaulAmeController,
 }
 
 /// <summary>Where an AME's shielding goes: the 3x3 block, plus a line of extra pieces linking it to the controller.</summary>
@@ -51,9 +55,15 @@ public sealed class AmeLayout
     /// <summary>From the block's side to the controller's side.</summary>
     public List<Vector2i> Link = new();
 
+    /// <summary>
+    /// Where the controller has to be bolted down: on the station's high-voltage cable, touching the block.
+    /// Null when it stays where it is.
+    /// </summary>
+    public Vector2i? ControllerTile;
+
     public IEnumerable<Vector2i> All => Square.Concat(Link);
 
-    public bool Contains(Vector2i tile) => Square.Contains(tile) || Link.Contains(tile);
+    public bool Contains(Vector2i tile) => Square.Contains(tile) || Link.Contains(tile) || ControllerTile == tile;
 }
 
 /// <summary>One concrete job task: where to go, how long it takes, and what happens when it's done.</summary>
@@ -89,6 +99,7 @@ public sealed class ColonyDutySystem : EntitySystem
     [Dependency] private ItemSlotsSystem _slots = default!;
     [Dependency] private LockSystem _lock = default!;
     [Dependency] private PowerSolarSystem _solar = default!;
+    [Dependency] private PullingSystem _pulling = default!;
     [Dependency] private SharedContainerSystem _container = default!;
     [Dependency] private SharedHandsSystem _hands = default!;
     [Dependency] private SharedMapSystem _map = default!;
@@ -121,6 +132,9 @@ public sealed class ColonyDutySystem : EntitySystem
     private readonly Dictionary<(EntityUid, string), TimeSpan> _avoid = new();
 
     private float _nextWatchdog;
+
+    /// <summary>When each colonist last had a reason to be pulling the AME controller.</summary>
+    private readonly Dictionary<EntityUid, TimeSpan> _lastHaul = new();
 
     /// <summary>When each AME was last checked on by an engineer.</summary>
     private readonly Dictionary<EntityUid, TimeSpan> _lastAmeCheck = new();
@@ -191,6 +205,29 @@ public sealed class ColonyDutySystem : EntitySystem
 
         _nextWatchdog = 2f;
         var now = _timing.CurTime;
+
+        // Someone hauling the AME controller who got distracted (hungry, tired) lets go of it, rather than
+        // dragging it off to the kitchen.
+        var pulled = EntityQueryEnumerator<AmeControllerComponent, PullableComponent>();
+        while (pulled.MoveNext(out var ctl, out _, out var pullable))
+        {
+            if (pullable.Puller is not { } puller || !HasComp<ColonyWorkComponent>(puller))
+                continue;
+
+            var hauling = _active.TryGetValue(puller, out var a) &&
+                          a.Duty.Kind is DutyKind.GrabAmeController or DutyKind.HaulAmeController;
+            if (hauling)
+            {
+                _lastHaul[puller] = now;
+                continue;
+            }
+
+            if (_lastHaul.TryGetValue(puller, out var t) && now - t < TimeSpan.FromSeconds(10))
+                continue;
+
+            _pulling.TryStopPull(ctl, pullable, puller);
+            Log.Info($"{ToPrettyString(puller)} let go of the AME controller");
+        }
         foreach (var (who, (duty, started)) in _active.ToList())
         {
             if (now - started < GiveUpAfter + TimeSpan.FromSeconds(duty.Duration))
@@ -290,7 +327,42 @@ public sealed class ColonyDutySystem : EntitySystem
         if (layout == null)
             return null;
 
-        var grid = Transform(controller.Value).GridUid!.Value;
+        var ctlXform = Transform(controller.Value);
+        var grid = ctlXform.GridUid!.Value;
+
+        // 0. The controller comes loose on most maps: wheel it onto the power cable next to where the block goes,
+        // and bolt it down.
+        if (layout.ControllerTile is { } ctlTarget && !ControllerInPlace(controller.Value, ctlXform, grid, ctlTarget))
+        {
+            var gridComp = Comp<MapGridComponent>(grid);
+            if (_pulling.GetPulling(who) == controller.Value)
+            {
+                Claim("ame", who, 90);
+                return new Duty
+                {
+                    Kind = DutyKind.HaulAmeController,
+                    Target = controller.Value,
+                    Tile = ctlTarget,
+                    Spot = _map.GridTileToLocal(grid, gridComp, ctlTarget),
+                    Range = 1.3f,
+                    Duration = 3f,
+                };
+            }
+
+            if (!IsClaimedByOther("ame", who) && !_pulling.IsPulled(controller.Value))
+            {
+                Claim("ame", who, 90);
+                return new Duty
+                {
+                    Kind = DutyKind.GrabAmeController,
+                    Target = controller.Value,
+                    Tile = ctlTarget,
+                    Spot = ctlXform.Coordinates,
+                    Range = 1.3f,
+                    Duration = 2f,
+                };
+            }
+        }
 
         // The block first; the link to the controller only once the block is done, because the link runs past the
         // crates and would cut them off while parts are still being taken out.
@@ -323,6 +395,9 @@ public sealed class ColonyDutySystem : EntitySystem
 
             return null;
         }
+
+        if (layout.ControllerTile is { } mustBe && !ControllerInPlace(controller.Value, ctlXform, grid, mustBe))
+            return null;
 
         var ctlSpot = Transform(controller.Value).Coordinates;
         const float ctlRange = ReachRange; // the shielding may be in the way, so they reach over it
@@ -543,6 +618,54 @@ public sealed class ColonyDutySystem : EntitySystem
                 return true;
             }
 
+            case DutyKind.GrabAmeController:
+            {
+                Release("ame");
+                if (!Exists(duty.Target))
+                    return false;
+
+                var xform = Transform(duty.Target);
+                if (xform.Anchored)
+                    _transform.Unanchor(duty.Target, xform);
+
+                if (!_pulling.TryStartPull(who, duty.Target))
+                {
+                    Log.Info($"{ToPrettyString(who)} could not start pulling {ToPrettyString(duty.Target)}");
+                    return false;
+                }
+
+                _lastHaul[who] = _timing.CurTime;
+                ColonyAiLog.Action(EntityManager, who, $"{name} starts wheeling the antimatter engine's controller into place");
+                return true;
+            }
+
+            case DutyKind.HaulAmeController:
+            {
+                Release("ame");
+                if (!Exists(duty.Target) || !TryComp(duty.Target, out PullableComponent? pullable) ||
+                    Transform(duty.Target).GridUid is not { } g || !TryComp(g, out MapGridComponent? gc))
+                {
+                    return false;
+                }
+
+                var spot = _map.GridTileToLocal(g, gc, duty.Tile);
+                if (MobInTheWay(spot, out var blocker))
+                {
+                    Log.Info($"{ToPrettyString(who)} could not bolt the AME controller down: {ToPrettyString(blocker)} is in the way");
+                    return false;
+                }
+
+                _pulling.TryStopPull(duty.Target, pullable, who);
+                if (!_transform.AnchorEntity((duty.Target, null, null), spot))
+                {
+                    Log.Info($"{ToPrettyString(who)} could not anchor the AME controller at {duty.Tile}");
+                    return false;
+                }
+
+                ColonyAiLog.Action(EntityManager, who, $"{name} bolts the antimatter engine's controller to the floor, right on the power cable");
+                return true;
+            }
+
             case DutyKind.CheckAme:
             {
                 Release("ame");
@@ -583,17 +706,10 @@ public sealed class ColonyDutySystem : EntitySystem
 
         // Nobody even partly on it, or they'd be stuck inside the shielding.
         var coords = _map.GridTileToLocal(duty.Target, gridComp, duty.Tile);
-        var mobs = new HashSet<Entity<MobStateComponent>>();
-        _lookup.GetEntitiesInRange(coords, 1.3f, mobs);
-        var centre = _transform.ToMapCoordinates(coords).Position;
-        foreach (var mob in mobs)
+        if (MobInTheWay(coords, out var inTheWay))
         {
-            var off = _transform.GetWorldPosition(mob.Owner) - centre;
-            if (Math.Abs(off.X) < 0.85f && Math.Abs(off.Y) < 0.85f)
-            {
-                Log.Info($"{ToPrettyString(who)} could not build at {duty.Tile}: {ToPrettyString(mob.Owner)} is in the way");
-                return false;
-            }
+            Log.Info($"{ToPrettyString(who)} could not build at {duty.Tile}: {ToPrettyString(inTheWay)} is in the way");
+            return false;
         }
 
         Del(part);
@@ -606,6 +722,44 @@ public sealed class ColonyDutySystem : EntitySystem
             ? $"{name} fits the last piece. The antimatter engine is fully assembled"
             : $"{name} assembles a piece of the antimatter engine ({built}/{total})");
         return true;
+    }
+
+    /// <summary>Is anyone even partly standing on this tile?</summary>
+    private bool MobInTheWay(EntityCoordinates tileCentre, out EntityUid who)
+    {
+        who = default;
+        var mobs = new HashSet<Entity<MobStateComponent>>();
+        _lookup.GetEntitiesInRange(tileCentre, 1.3f, mobs);
+        var centre = _transform.ToMapCoordinates(tileCentre).Position;
+        foreach (var mob in mobs)
+        {
+            var off = _transform.GetWorldPosition(mob.Owner) - centre;
+            if (Math.Abs(off.X) < 0.85f && Math.Abs(off.Y) < 0.85f)
+            {
+                who = mob.Owner;
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private bool ControllerInPlace(EntityUid controller, TransformComponent xform, EntityUid grid, Vector2i tile)
+    {
+        return xform.Anchored && xform.GridUid == grid &&
+               _map.TileIndicesFor(grid, Comp<MapGridComponent>(grid), xform.Coordinates) == tile;
+    }
+
+    private bool HasHvCable(EntityUid grid, MapGridComponent gridComp, Vector2i tile)
+    {
+        var anchored = _map.GetAnchoredEntitiesEnumerator(grid, gridComp, tile);
+        while (anchored.MoveNext(out var ent))
+        {
+            if (ProtoOf(ent.Value) == "CableHV")
+                return true;
+        }
+
+        return false;
     }
 
     private bool PickUp(EntityUid who, EntityUid item)
@@ -712,6 +866,55 @@ public sealed class ColonyDutySystem : EntitySystem
 
         AmeLayout? best = null;
         var bestScore = float.MaxValue;
+
+        // Preferred: the controller sits on the station's high-voltage cable (where its power goes out), with the
+        // block right against it. Either where it already is, if it's bolted down on the cable, or a cable tile in
+        // the room that it gets wheeled to.
+        var controllerSpots = room.Where(t => !doorFront.Contains(t) && HasHvCable(grid, gridComp, t)).ToList();
+        if (xform.Anchored && HasHvCable(grid, gridComp, ctl))
+            controllerSpots.Add(ctl);
+
+        var here = new Vector2(ctl.X, ctl.Y);
+        foreach (var spot in controllerSpots)
+        {
+            foreach (var d in dirs)
+            {
+                var touch = spot + d;
+                for (var ox = 0; ox < 3; ox++)
+                for (var oy = 0; oy < 3; oy++)
+                {
+                    var origin = touch - new Vector2i(ox, oy);
+                    var square = new List<Vector2i>();
+                    for (var y = 0; y < 3; y++)
+                    for (var x = 0; x < 3; x++)
+                        square.Add(origin + new Vector2i(x, y));
+
+                    if (square.Contains(spot) || !square.All(t => room.Contains(t) && !doorFront.Contains(t)) || parts < 9)
+                        continue;
+
+                    var layout = new AmeLayout { Square = square, ControllerTile = spot };
+                    if (!LeavesRoomConnected(room, doorFront, layout))
+                        continue;
+
+                    var middle = new Vector2(square[4].X, square[4].Y);
+                    var score = (middle - centroid).Length() * 2f + (new Vector2(spot.X, spot.Y) - here).Length() * 0.3f;
+                    if (score < bestScore)
+                    {
+                        bestScore = score;
+                        best = layout;
+                    }
+                }
+            }
+        }
+
+        if (best != null)
+        {
+            _ameLayouts[controller] = best;
+            Log.Info($"AME plan: controller bolted at {best.ControllerTile} on the power cable, block centred on {best.Square[4]}, next to {ToPrettyString(controller)}");
+            return best;
+        }
+
+        // Fallback (no cable tile in the room): leave the controller where it is and link the block to it.
         foreach (var origin in room)
         {
             var square = new List<Vector2i>();
