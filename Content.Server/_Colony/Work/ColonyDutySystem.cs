@@ -98,6 +98,12 @@ public sealed class ColonyDutySystem : EntitySystem
     };
 
     private static readonly EntProtoId AmeShielding = "AmeShielding";
+
+    /// <summary>
+    /// How far they can reach to grab something. A bit more than arm's length, so parts left on the crates are
+    /// still reachable once the shielding is built in front of them.
+    /// </summary>
+    private const float ReachRange = 2.3f;
     private const string AmePartProto = "AmePartFlatpack";
     private const string AmeJarProto = "AmeJar";
 
@@ -135,8 +141,22 @@ public sealed class ColonyDutySystem : EntitySystem
     /// <summary>Called when the colonist actually sets off to do a duty (not just while planning).</summary>
     public void BeginDuty(EntityUid who, Duty duty)
     {
-        _active[who] = (duty, _timing.CurTime);
-        Log.Info($"{ToPrettyString(who)} starts {duty.Kind}");
+        // Starting the same thing over again (the walk there failed) keeps the original start time, so the
+        // watchdog still notices when they are going round in circles.
+        var started = _timing.CurTime;
+        if (_active.TryGetValue(who, out var old) && KeyFor(old.Duty) == KeyFor(duty))
+            started = old.Started;
+        else
+            Log.Info($"{ToPrettyString(who)} starts {duty.Kind}");
+
+        _active[who] = (duty, started);
+    }
+
+    /// <summary>They can't get there from here: free it up and try something else for a while.</summary>
+    public void Unreachable(EntityUid who, Duty duty)
+    {
+        ReleaseFor(duty);
+        Avoid(who, duty);
     }
 
     public void EndDuty(EntityUid who, Duty duty, bool ok)
@@ -280,7 +300,7 @@ public sealed class ColonyDutySystem : EntitySystem
             if (part != null)
             {
                 Claim($"item{part}", who, 60);
-                return new Duty { Kind = DutyKind.FetchAmePart, Target = part.Value, Spot = Transform(part.Value).Coordinates, Duration = 1.5f };
+                return new Duty { Kind = DutyKind.FetchAmePart, Target = part.Value, Spot = Transform(part.Value).Coordinates, Range = ReachRange, Duration = 1.5f };
             }
 
             var crate = NearestCrateWith(station, who, AmePartProto);
@@ -294,7 +314,7 @@ public sealed class ColonyDutySystem : EntitySystem
         }
 
         var ctlSpot = Transform(controller.Value).Coordinates;
-        const float ctlRange = 2.3f; // the shielding may be in the way, so they reach over it
+        const float ctlRange = ReachRange; // the shielding may be in the way, so they reach over it
         if (IsClaimedByOther("ame", who))
             return null;
 
@@ -318,7 +338,7 @@ public sealed class ColonyDutySystem : EntitySystem
             if (jar != null)
             {
                 Claim($"item{jar}", who, 60);
-                return new Duty { Kind = DutyKind.FetchAmeFuel, Target = jar.Value, Spot = Transform(jar.Value).Coordinates, Duration = 1.5f };
+                return new Duty { Kind = DutyKind.FetchAmeFuel, Target = jar.Value, Spot = Transform(jar.Value).Coordinates, Range = ReachRange, Duration = 1.5f };
             }
 
             return null;

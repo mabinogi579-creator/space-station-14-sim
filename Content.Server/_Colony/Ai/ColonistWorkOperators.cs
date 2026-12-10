@@ -199,6 +199,7 @@ public sealed partial class PickDutyOperator : HTNOperator
         if (path.Result != PathResult.Path)
         {
             ColonyAiLog.Info($"{_ent.ToPrettyString(owner)} could not reach the spot for {duty.Kind}");
+            _ent.System<ColonyDutySystem>().Unreachable(owner, duty);
             return (false, null);
         }
 
