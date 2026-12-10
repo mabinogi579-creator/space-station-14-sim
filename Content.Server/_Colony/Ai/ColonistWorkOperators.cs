@@ -221,12 +221,26 @@ public sealed partial class PickDutyOperator : HTNOperator
     }
 }
 
-/// <summary>Spends the duty's time on it, then carries it out.</summary>
+/// <summary>
+/// Lines up for the duty's time, then starts it. Some duties are instant; others use the game's own timed
+/// actions (a wrench, a multitool), and this waits for those to finish, up to a time limit.
+/// </summary>
 public sealed partial class ColonistDutyOperator : HTNOperator
 {
     [Dependency] private IEntityManager _ent = default!;
 
-    private static readonly Dictionary<EntityUid, (Duty Duty, float Elapsed, long Last)> States = new();
+    /// <summary>How long a started duty may take in the game before it counts as failed.</summary>
+    private const float WorkLimit = 25f;
+
+    private sealed class DutyState
+    {
+        public Duty Duty = default!;
+        public float Elapsed;
+        public float StartedAt = -1f;
+        public long Last;
+    }
+
+    private static readonly Dictionary<EntityUid, DutyState> States = new();
 
     public override async Task<(bool Valid, Dictionary<string, object>? Effects)> Plan(NPCBlackboard blackboard,
         CancellationToken cancelToken)
@@ -242,18 +256,38 @@ public sealed partial class ColonistDutyOperator : HTNOperator
 
         var now = Environment.TickCount64;
         if (!States.TryGetValue(owner, out var s) || s.Duty != duty || now - s.Last > 2000)
-            s = (duty, 0f, now);
+        {
+            s = new DutyState { Duty = duty };
+            States[owner] = s;
+        }
 
         s.Elapsed += frameTime;
         s.Last = now;
-        States[owner] = s;
 
-        if (s.Elapsed < duty.Duration)
+        var duties = _ent.System<ColonyDutySystem>();
+        DutyProgress progress;
+        if (s.StartedAt < 0f)
+        {
+            if (s.Elapsed < duty.Duration)
+                return HTNOperatorStatus.Continuing;
+
+            s.StartedAt = s.Elapsed;
+            progress = duties.Start(owner, duty);
+        }
+        else if (s.Elapsed - s.StartedAt > WorkLimit)
+        {
+            progress = DutyProgress.Failed;
+        }
+        else
+        {
+            progress = duties.Poll(owner, duty);
+        }
+
+        if (progress == DutyProgress.Working)
             return HTNOperatorStatus.Continuing;
 
         States.Remove(owner);
-        var duties = _ent.System<ColonyDutySystem>();
-        var ok = duties.Perform(owner, duty);
+        var ok = progress == DutyProgress.Done;
         duties.EndDuty(owner, duty, ok);
         if (_ent.TryGetComponent(owner, out ColonyWorkComponent? work))
             work.LastWorked = IoCManager.Resolve<IGameTiming>().CurTime;
