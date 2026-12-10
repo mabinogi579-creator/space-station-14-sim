@@ -2,7 +2,17 @@ using Content.Shared._Colony.Mood;
 using Content.Shared._Colony.Overseer;
 using Content.Shared.Buckle.Components;
 using Content.Shared.Follower;
+using Content.Server.Ghost;
+using Content.Server.Mind;
+using Content.Server.Preferences.Managers;
+using Content.Shared.Ghost;
 using Content.Shared.Ghost.Components;
+using Content.Shared.Mind;
+using Content.Shared.Mobs.Systems;
+using Content.Shared.Preferences;
+using Content.Shared.Station.Systems;
+using Content.Shared.Buckle;
+using Robust.Shared.Containers;
 
 namespace Content.Server._Colony.Overseer;
 
@@ -15,6 +25,14 @@ public sealed class ColonyOverseerSystem : EntitySystem
     [Dependency] private FollowerSystem _follower = default!;
     [Dependency] private EntityLookupSystem _lookup = default!;
     [Dependency] private SharedTransformSystem _xform = default!;
+    [Dependency] private GhostSystem _ghost = default!;
+    [Dependency] private MindSystem _mind = default!;
+    [Dependency] private MobStateSystem _mobState = default!;
+    [Dependency] private StationSpawningSystem _spawning = default!;
+    [Dependency] private StationSystem _station = default!;
+    [Dependency] private SharedBuckleSystem _buckle = default!;
+    [Dependency] private SharedContainerSystem _container = default!;
+    [Dependency] private IServerPreferencesManager _prefs = default!;
 
     private const float CheckEvery = 5f;
     private const float StuckAfter = 25f;
@@ -28,6 +46,76 @@ public sealed class ColonyOverseerSystem : EntitySystem
     {
         base.Initialize();
         SubscribeNetworkEvent<ColonyFollowRequest>(OnFollow);
+        SubscribeNetworkEvent<ColonyDropInRequest>(OnDropIn);
+        SubscribeNetworkEvent<ColonyPopOutRequest>(OnPopOut);
+    }
+
+    /// <summary>
+    /// Ghost to body, right where the ghost is. Reuses the player's body if they popped out of one,
+    /// otherwise makes them a new one from their selected character.
+    /// </summary>
+    private void OnDropIn(ColonyDropInRequest msg, EntitySessionEventArgs args)
+    {
+        var session = args.SenderSession;
+        if (session.AttachedEntity is not { } ghost || !HasComp<GhostComponent>(ghost))
+            return;
+
+        if (!_mind.TryGetMind(session.UserId, out var mindEnt))
+            return;
+
+        var (mindId, mind) = mindEnt.Value;
+        var here = Transform(ghost).Coordinates;
+
+        // Back into the body they left, carried over to where the ghost is.
+        if (mind.OwnedEntity is { } body && body != ghost && Exists(body) && !_mobState.IsDead(body))
+        {
+            _buckle.TryUnbuckle(body, body, popup: false);
+            if (_container.TryGetContainingContainer(body, out var holder))
+                _container.Remove(body, holder);
+
+            _xform.SetCoordinates(body, here);
+            _xform.AttachToGridOrMap(body);
+            _mind.UnVisit(mindId, mind);
+            Log.Info($"{session.Name} dropped back into {ToPrettyString(body)}");
+            return;
+        }
+
+        // A fresh body from their selected character (or a random one), dressed as a passenger.
+        HumanoidCharacterProfile profile;
+        try
+        {
+            profile = _prefs.GetPreferences(session.UserId).SelectedCharacter;
+        }
+        catch
+        {
+            profile = HumanoidCharacterProfile.RandomWithSpecies(HumanoidCharacterProfile.DefaultSpecies);
+        }
+
+        var station = _station.GetOwningStation(ghost);
+        var mob = _spawning.SpawnPlayerMob(here, "Passenger", profile, station);
+        var info = EnsureComp<ColonistInfoComponent>(mob);
+        info.Job = "You";
+        info.Department = "You";
+        info.DepartmentOrder = -1;
+        info.IsPlayer = true;
+        Dirty(mob, info);
+
+        _mind.TransferTo(mindId, mob, mind: mind);
+        Log.Info($"{session.Name} dropped in as {ToPrettyString(mob)}");
+    }
+
+    /// <summary>Body to ghost: the body stays where it is, and they can drop back into it later.</summary>
+    private void OnPopOut(ColonyPopOutRequest msg, EntitySessionEventArgs args)
+    {
+        var session = args.SenderSession;
+        if (session.AttachedEntity is not { } body || HasComp<GhostComponent>(body))
+            return;
+
+        if (!_mind.TryGetMind(session.UserId, out var mindEnt))
+            return;
+
+        _ghost.SpawnGhost((mindEnt.Value.Owner, mindEnt.Value.Comp), body, canReturn: true);
+        Log.Info($"{session.Name} popped out of {ToPrettyString(body)}");
     }
 
     private void OnFollow(ColonyFollowRequest msg, EntitySessionEventArgs args)

@@ -1,4 +1,5 @@
 using System.Linq;
+using Content.Shared._Colony.Mood;
 using Content.Shared.Roles;
 using Content.Shared.Spawners.Components;
 using Content.Shared.Station.Systems;
@@ -70,6 +71,13 @@ public sealed class ColonyWorkSystem : EntitySystem
             ? Loc.GetString(department.Name)
             : ProtoMan.TryIndex(job, out var jobProto) ? jobProto.LocalizedName : job.ToString();
 
+        // For the colonist menu on the client.
+        var info = EnsureComp<ColonistInfoComponent>(colonist);
+        info.Job = ProtoMan.TryIndex(job, out var jp) ? jp.LocalizedName : job.ToString();
+        info.Department = comp.Department;
+        info.DepartmentOrder = DepartmentOrder(department?.ID);
+        Dirty(colonist, info);
+
         // Their own job's spots first; if the map has none, borrow the rest of the department's.
         comp.Posts.AddRange(FindSpawnPoints(station, j => j == job));
         if (comp.Posts.Count == 0 && department != null)
@@ -108,6 +116,18 @@ public sealed class ColonyWorkSystem : EntitySystem
         comp.Stations.AddRange(found.OrderBy(kv => kv.Value).Take(MaxStations).Select(kv => kv.Key));
         Log.Info($"{ToPrettyString(colonist)} works in {comp.Department}: {comp.Posts.Count} spots, {comp.Stations.Count} things to work at");
     }
+
+    private static int DepartmentOrder(string? id) => id switch
+    {
+        "Command" => 0,
+        "Security" => 1,
+        "Engineering" => 2,
+        "Medical" => 3,
+        "Science" => 4,
+        "Cargo" => 5,
+        "Civilian" => 6,
+        _ => 7,
+    };
 
     private IEnumerable<EntityUid> FindSpawnPoints(EntityUid station, Func<ProtoId<JobPrototype>, bool> match)
     {

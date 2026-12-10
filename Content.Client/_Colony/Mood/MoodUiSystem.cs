@@ -5,6 +5,7 @@ using Robust.Shared.Input;
 using Robust.Shared.Input.Binding;
 using Content.Shared.Nutrition.EntitySystems;
 using Content.Shared.Verbs;
+using Robust.Client.Player;
 using Robust.Client.UserInterface;
 using Robust.Client.UserInterface.Controls;
 using Robust.Shared.Timing;
@@ -20,6 +21,7 @@ public sealed class MoodUiSystem : EntitySystem
     [Dependency] private IGameTiming _timing = default!;
 
     [Dependency] private IUserInterfaceManager _ui = default!;
+    [Dependency] private IPlayerManager _player = default!;
 
     private MoodWindow? _window;
     private ColonistBar? _bar;
@@ -29,8 +31,10 @@ public sealed class MoodUiSystem : EntitySystem
         base.Initialize();
         SubscribeLocalEvent<ColonyMoodComponent, GetVerbsEvent<AlternativeVerb>>(OnGetVerbs);
 
-        // The colonist bar: a strip of portraits across the top of the screen.
-        _bar = new ColonistBar(EntityManager, OpenWindow, Follow);
+        // The colonist bar: a Colonists menu and a drop in / pop out button at the top of the screen.
+        _bar = new ColonistBar(EntityManager, _player, OpenWindow, Follow,
+            () => RaiseNetworkEvent(new ColonyDropInRequest()),
+            () => RaiseNetworkEvent(new ColonyPopOutRequest()));
         LayoutContainer.SetAnchorAndMarginPreset(_bar, LayoutContainer.LayoutPreset.CenterTop, margin: 8);
         LayoutContainer.SetGrowHorizontal(_bar, LayoutContainer.GrowDirection.Both);
         _ui.WindowRoot.AddChild(_bar);
