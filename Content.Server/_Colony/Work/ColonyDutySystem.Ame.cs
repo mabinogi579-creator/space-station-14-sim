@@ -42,6 +42,7 @@ public sealed partial class ColonyDutySystem
     // Tool qualities (not literals: the tool system insists on that).
     private static readonly string Anchoring = "Anchoring";
     private static readonly string Pulsing = "Pulsing";
+    private static readonly string Welding = "Welding";
 
     /// <summary>How often an engineer goes to look at a running AME.</summary>
     private static readonly TimeSpan AmeCheckEvery = TimeSpan.FromMinutes(4);
@@ -107,7 +108,7 @@ public sealed partial class ColonyDutySystem
 
             if (_pulling.GetPulling(who) == ctl)
             {
-                var stand = StandingSpot(who, grid, gridComp, layout.ControllerTile, layout, allowOnPlan: false);
+                var stand = BesideSpot(who, grid, gridComp, layout.ControllerTile, layout, new HashSet<Vector2i>());
                 if (stand != null)
                 {
                     Claim("amectl", who, 90);
@@ -132,38 +133,14 @@ public sealed partial class ColonyDutySystem
             }
         }
 
-        // 2. The shielding: flatpacks put down in the 3x3 and turned into shielding with a multitool.
-        var missing = layout.Square.Where(t => !HasShield(grid, t)).ToList();
-        if (missing.Count > 0)
-        {
-            if (heldPart.IsValid())
-                return PlacePartDuty(who, grid, gridComp, layout, missing);
+        // 2. The shielding, the guidebook way: lay out all the flatpacks in the 3x3 first, then go round with a
+        // multitool turning each into shielding. Shielding in the wrong place gets welded back into a flatpack.
+        var shieldDuty = ShieldDuty(who, station, grid, gridComp, layout, heldPart, name);
+        if (shieldDuty != null)
+            return shieldDuty;
 
-            var part = NearestLoose(station, who, e => ProtoOf(e) == AmePartProto && !IsClaimedByOther($"item{e}", who));
-            if (part != null)
-            {
-                Claim($"item{part}", who, 60);
-                return new Duty
-                {
-                    Kind = DutyKind.FetchItem, Target = part.Value, Spot = Transform(part.Value).Coordinates,
-                    Range = ReachRange, Duration = 0.5f, Key = $"item{part}",
-                };
-            }
-
-            var crate = NearestCrateWith(station, who, AmePartProto);
-            if (crate != null && !IsClaimedByOther($"crate{crate}", who))
-            {
-                Claim($"crate{crate}", who, 60);
-                return new Duty
-                {
-                    Kind = DutyKind.OpenCrate, Target = crate.Value, Spot = Transform(crate.Value).Coordinates,
-                    Duration = 1.5f, Key = $"crate{crate}",
-                    Note = $"{name} goes to set up the antimatter engine and fetches the shielding parts",
-                };
-            }
-
+        if (layout.Square.Any(t => !HasShield(grid, t)))
             return null;
-        }
 
         if (!inPlace || IsClaimedByOther("ame", who))
             return null;
@@ -249,18 +226,17 @@ public sealed partial class ColonyDutySystem
         return null;
     }
 
-    private Duty? PlacePartDuty(EntityUid who, EntityUid grid, MapGridComponent gridComp, AmeLayout layout, List<Vector2i> missing)
+    private Duty? ShieldDuty(EntityUid who, EntityUid station, EntityUid grid, MapGridComponent gridComp, AmeLayout layout,
+        EntityUid heldPart, string name)
     {
-        var center = layout.Square[4];
-
-        // Centre first, while there's still unbuilt shielding around it to stand on; then the rest from outside.
-        foreach (var tile in missing.OrderBy(t => t == center ? 0 : 1))
+        // a. Shielding somewhere it shouldn't be (an old or wrong setup): weld it back into a flatpack.
+        foreach (var (stray, tile) in StrayShields(grid, gridComp, layout))
         {
-            var key = $"tile{tile}";
+            var key = $"weld{tile}";
             if (IsClaimedByOther(key, who))
                 continue;
 
-            var stand = StandingSpot(who, grid, gridComp, tile, layout, allowOnPlan: tile == center);
+            var stand = BesideSpot(who, grid, gridComp, tile, layout, new HashSet<Vector2i>());
             if (stand == null)
                 continue;
 
@@ -268,14 +244,94 @@ public sealed partial class ColonyDutySystem
             Claim($"stand{stand.Value}", who, 60);
             return new Duty
             {
-                Kind = DutyKind.PlaceAmePart,
-                Target = grid,
-                Tile = tile,
-                StandTile = stand.Value,
-                Spot = _map.GridTileToLocal(grid, gridComp, stand.Value),
-                Range = 0.3f,
-                Duration = 0.5f,
-                Key = key,
+                Kind = DutyKind.WeldShield, Target = grid, Item = stray, Tile = tile, StandTile = stand.Value,
+                Spot = _map.GridTileToLocal(grid, gridComp, stand.Value), Range = 0.15f, Duration = 0.5f, Key = key,
+                Note = $"{name} spots AME shielding that doesn't belong to the engine's layout, and gets a welder to take it apart",
+            };
+        }
+
+        var missing = layout.Square.Where(t => !HasShield(grid, t)).ToList();
+        if (missing.Count == 0)
+            return null;
+
+        // b. Lay out the flatpacks: stand on each empty tile and put one down.
+        var needPack = missing.Where(t => FlatpackOn(grid, gridComp, t) == null).ToList();
+        if (needPack.Count > 0)
+        {
+            if (heldPart.IsValid())
+            {
+                foreach (var tile in needPack)
+                {
+                    var key = $"lay{tile}";
+                    if (IsClaimedByOther(key, who) || IsClaimedByOther($"stand{tile}", who))
+                        continue;
+
+                    Claim(key, who, 60);
+                    return new Duty
+                    {
+                        Kind = DutyKind.LayFlatpack, Target = grid, Tile = tile, StandTile = tile,
+                        Spot = _map.GridTileToLocal(grid, gridComp, tile), Range = 0.2f, Duration = 0.3f, Key = key,
+                    };
+                }
+
+                return null;
+            }
+
+            // Fetch one that isn't already laid out.
+            var part = NearestLoose(station, who, e => ProtoOf(e) == AmePartProto && !IsClaimedByOther($"item{e}", who) &&
+                                                       !layout.Square.Contains(TileOf(e)));
+            if (part != null)
+            {
+                Claim($"item{part}", who, 60);
+                return new Duty
+                {
+                    Kind = DutyKind.FetchItem, Target = part.Value, Spot = Transform(part.Value).Coordinates,
+                    Range = ReachRange, Duration = 0.5f, Key = $"item{part}",
+                };
+            }
+
+            var crate = NearestCrateWith(station, who, AmePartProto);
+            if (crate != null && !IsClaimedByOther($"crate{crate}", who))
+            {
+                Claim($"crate{crate}", who, 60);
+                return new Duty
+                {
+                    Kind = DutyKind.OpenCrate, Target = crate.Value, Spot = Transform(crate.Value).Coordinates,
+                    Duration = 1.5f, Key = $"crate{crate}",
+                    Note = $"{name} goes to lay out the AME shielding and opens up the parts crate",
+                };
+            }
+
+            Think(who, "ame-noparts", $"{name} needs {needPack.Count} more AME flatpack{(needPack.Count == 1 ? "" : "s")} but can't find any");
+            return null;
+        }
+
+        // c. All laid out: multitool them, starting with whichever tile is about to become hardest to reach.
+        //    (You have to stand right beside a flatpack to use a tool on it, and shielding blocks the way.)
+        var center = layout.Square[4];
+        var order = missing
+            .Select(t => (Tile: t, Access: OpenSides(grid, gridComp, t, layout, missing)))
+            .Where(x => x.Access > 0)
+            .OrderBy(x => x.Access)
+            .ThenBy(x => x.Tile == center ? 0 : 1);
+
+        foreach (var (tile, _) in order)
+        {
+            var key = $"convert{tile}";
+            if (IsClaimedByOther(key, who))
+                continue;
+
+            var stand = BesideSpot(who, grid, gridComp, tile, layout, missing.ToHashSet());
+            if (stand == null)
+                continue;
+
+            Claim(key, who, 60);
+            Claim($"stand{stand.Value}", who, 60);
+            return new Duty
+            {
+                Kind = DutyKind.ConvertFlatpack, Target = grid, Tile = tile, StandTile = stand.Value,
+                Item = FlatpackOn(grid, gridComp, tile) ?? EntityUid.Invalid,
+                Spot = _map.GridTileToLocal(grid, gridComp, stand.Value), Range = 0.15f, Duration = 0.5f, Key = key,
             };
         }
 
@@ -283,30 +339,84 @@ public sealed partial class ColonyDutySystem
     }
 
     /// <summary>
-    /// Somewhere to stand right next to (or diagonal from) a tile, within arm's reach. Off the plan, unless
-    /// allowOnPlan (the centre of the block can only be reached from a part of the block not built yet).
+    /// A tile straight next to this one (not diagonal: tools need the target in reach and not around a corner)
+    /// to stand on. Off the plan if possible; otherwise on a tile of the block that isn't shielding yet (never the
+    /// target itself, never the controller's spot).
     /// </summary>
-    private Vector2i? StandingSpot(EntityUid who, EntityUid grid, MapGridComponent gridComp, Vector2i tile, AmeLayout layout, bool allowOnPlan)
+    private Vector2i? BesideSpot(EntityUid who, EntityUid grid, MapGridComponent gridComp, Vector2i tile, AmeLayout layout,
+        HashSet<Vector2i> unbuilt)
     {
-        var options = new List<(Vector2i Tile, int Cost)>();
-        for (var dx = -1; dx <= 1; dx++)
-        for (var dy = -1; dy <= 1; dy++)
+        Vector2i[] dirs = { new(0, 1), new(0, -1), new(1, 0), new(-1, 0) };
+        Vector2i? fallback = null;
+        foreach (var d in dirs)
         {
-            if (dx == 0 && dy == 0)
+            var n = tile + d;
+            if (n == layout.ControllerTile || HasShield(grid, n) || !Walkable(grid, gridComp, n) ||
+                IsClaimedByOther($"stand{n}", who))
+            {
                 continue;
+            }
 
-            var n = tile + new Vector2i(dx, dy);
-            var onPlan = layout.Contains(n);
-            if (onPlan && (!allowOnPlan || n == layout.ControllerTile || HasShield(grid, n)))
-                continue;
+            if (!layout.Contains(n))
+                return n;
 
-            if (!Walkable(grid, gridComp, n) || IsClaimedByOther($"stand{n}", who))
-                continue;
-
-            options.Add((n, (onPlan ? 10 : 0) + (dx != 0 && dy != 0 ? 1 : 0)));
+            if (unbuilt.Contains(n))
+                fallback ??= n;
         }
 
-        return options.Count == 0 ? null : options.OrderBy(o => o.Cost).First().Tile;
+        return fallback;
+    }
+
+    /// <summary>How many straight-adjacent tiles you could still stand on to work on this tile.</summary>
+    private int OpenSides(EntityUid grid, MapGridComponent gridComp, Vector2i tile, AmeLayout layout, List<Vector2i> unbuilt)
+    {
+        Vector2i[] dirs = { new(0, 1), new(0, -1), new(1, 0), new(-1, 0) };
+        return dirs.Count(d =>
+        {
+            var n = tile + d;
+            return n != layout.ControllerTile && !HasShield(grid, n) && Walkable(grid, gridComp, n) &&
+                   (!layout.Contains(n) || unbuilt.Contains(n));
+        });
+    }
+
+    /// <summary>AME shielding in the controller's room that isn't part of the plan.</summary>
+    private IEnumerable<(EntityUid Shield, Vector2i Tile)> StrayShields(EntityUid grid, MapGridComponent gridComp, AmeLayout layout)
+    {
+        var query = EntityQueryEnumerator<AmeShieldComponent, TransformComponent>();
+        var centre = layout.Square[4];
+        while (query.MoveNext(out var uid, out _, out var xform))
+        {
+            if (xform.GridUid != grid || !xform.Anchored)
+                continue;
+
+            var tile = _map.TileIndicesFor(grid, gridComp, xform.Coordinates);
+            if (layout.Square.Contains(tile) || (tile - centre).Length > 10)
+                continue;
+
+            yield return (uid, tile);
+        }
+    }
+
+    /// <summary>An AME flatpack lying on this tile, if there is one.</summary>
+    private EntityUid? FlatpackOn(EntityUid grid, MapGridComponent gridComp, Vector2i tile)
+    {
+        var coords = _map.GridTileToLocal(grid, gridComp, tile);
+        foreach (var ent in _lookup.GetEntitiesInRange(coords, 0.49f))
+        {
+            if (ProtoOf(ent) == AmePartProto && !_container.IsEntityInContainer(ent) && TileOf(ent) == tile)
+                return ent;
+        }
+
+        return null;
+    }
+
+    private Vector2i TileOf(EntityUid uid)
+    {
+        var xform = Transform(uid);
+        if (xform.GridUid is not { } grid || !TryComp(grid, out MapGridComponent? gridComp))
+            return new Vector2i(int.MinValue, int.MinValue);
+
+        return _map.TileIndicesFor(grid, gridComp, xform.Coordinates);
     }
 
     // ------------------------------------------------------------------ doing it
@@ -350,8 +460,75 @@ public sealed partial class ColonyDutySystem
                 return DutyProgress.Working;
             }
 
-            case DutyKind.PlaceAmePart:
-                return StartPlacePart(who, duty, name);
+            case DutyKind.LayFlatpack:
+            {
+                var part = _hands.EnumerateHeld(who).FirstOrDefault(h => ProtoOf(h) == AmePartProto);
+                if (!part.IsValid() || !TryComp(duty.Target, out MapGridComponent? gc))
+                    return DutyProgress.Failed;
+
+                // Standing on the tile: put it down at their feet.
+                if (!_hands.TryDrop(who, part, checkActionBlocker: false) || TileOf(part) != duty.Tile)
+                {
+                    Log.Info($"{ToPrettyString(who)} put the flatpack down at {TileOf(part)} instead of {duty.Tile}");
+                    if (!_container.IsEntityInContainer(part))
+                        PickUp(who, part);
+                    return DutyProgress.Failed;
+                }
+
+                var laid = _ameLayouts.Values.FirstOrDefault(l => l != null && l.Square.Contains(duty.Tile));
+                var count = laid?.Square.Count(t => HasShield(duty.Target, t) || FlatpackOn(duty.Target, gc, t) != null) ?? 0;
+                ColonyAiLog.Action(EntityManager, who, $"{name} lays out an AME flatpack ({count}/9)");
+                return DutyProgress.Done;
+            }
+
+            case DutyKind.ConvertFlatpack:
+            {
+                if (!TryComp(duty.Target, out MapGridComponent? gc) || HasShield(duty.Target, duty.Tile))
+                    return DutyProgress.Failed;
+
+                var pack = FlatpackOn(duty.Target, gc, duty.Tile);
+                if (pack == null)
+                    return DutyProgress.Failed;
+
+                // Nobody (else) standing on it, or they'd end up inside the shielding.
+                if (MobInTheWay(_map.GridTileToLocal(duty.Target, gc, duty.Tile), who, out var blocker))
+                {
+                    Log.Info($"{ToPrettyString(who)} could not unpack at {duty.Tile}: {ToPrettyString(blocker)} is in the way");
+                    return DutyProgress.Failed;
+                }
+
+                if (!UseTool(who, Pulsing, pack.Value, "a multitool"))
+                    return DutyProgress.Failed;
+
+                duty.Item = pack.Value;
+                return DutyProgress.Working;
+            }
+
+            case DutyKind.WeldShield:
+            {
+                if (!Exists(duty.Item))
+                    return DutyProgress.Done;
+
+                if (FindTool(who, Welding) is not { } welder)
+                {
+                    Think(who, "nowelder", $"{name} needs a welder to take the shielding apart, but doesn't have one");
+                    return DutyProgress.Failed;
+                }
+
+                if (!ReadyTool(who, welder))
+                    return DutyProgress.Failed;
+
+                // Light it, then weld.
+                _toggle.TryActivate(welder, who, showPopup: false);
+                if (!_interaction.InteractUsing(who, welder, duty.Item, Transform(duty.Item).Coordinates, checkCanInteract: false))
+                {
+                    Think(who, "weldfail", $"{name} tries to weld the stray shielding, but the welder won't do it");
+                    return DutyProgress.Failed;
+                }
+
+                ColonyAiLog.Action(EntityManager, who, $"{name} welds the stray AME shielding back into a flatpack");
+                return DutyProgress.Working;
+            }
 
             case DutyKind.FuelAme:
             {
@@ -483,7 +660,7 @@ public sealed partial class ColonyDutySystem
                 return DutyProgress.Done;
             }
 
-            case DutyKind.PlaceAmePart:
+            case DutyKind.ConvertFlatpack:
                 if (HasShield(duty.Target, duty.Tile))
                 {
                     var layout = _ameLayouts.Values.FirstOrDefault(l => l != null && l.Square.Contains(duty.Tile));
@@ -496,54 +673,17 @@ public sealed partial class ColonyDutySystem
 
                 // The flatpack is gone and no shielding appeared: someone took it, or it went wrong.
                 return !Exists(duty.Item) ? DutyProgress.Failed : DutyProgress.Working;
+
+            case DutyKind.WeldShield:
+                if (Exists(duty.Item))
+                    return DutyProgress.Working;
+
+                foreach (var held in _hands.EnumerateHeld(who))
+                    _toggle.TryDeactivate(held, who, showPopup: false);
+                return DutyProgress.Done;
         }
 
         return DutyProgress.Failed;
-    }
-
-    /// <summary>Puts the flatpack down on its tile, then uses the multitool on it, as a player would.</summary>
-    private DutyProgress StartPlacePart(EntityUid who, Duty duty, string name)
-    {
-        var part = _hands.EnumerateHeld(who).FirstOrDefault(h => ProtoOf(h) == AmePartProto);
-        if (!part.IsValid() || !TryComp(duty.Target, out MapGridComponent? gridComp))
-            return DutyProgress.Failed;
-
-        if (HasShield(duty.Target, duty.Tile) || IsBlocked(duty.Target, gridComp, duty.Tile))
-        {
-            Log.Info($"{ToPrettyString(who)} could not build at {duty.Tile}: already built or blocked");
-            return DutyProgress.Failed;
-        }
-
-        var coords = _map.GridTileToLocal(duty.Target, gridComp, duty.Tile);
-        if (MobInTheWay(coords, who, out var inTheWay))
-        {
-            Log.Info($"{ToPrettyString(who)} could not build at {duty.Tile}: {ToPrettyString(inTheWay)} is in the way");
-            return DutyProgress.Failed;
-        }
-
-        // Find the multitool first, so they don't put the flatpack down for nothing.
-        if (FindTool(who, Pulsing) == null)
-        {
-            Think(who, "nomultitool", $"{name} needs a multitool to unpack the AME shielding, but doesn't have one");
-            return DutyProgress.Failed;
-        }
-
-        // Put it down exactly on its tile.
-        if (!_hands.TryDrop(who, part, coords, checkActionBlocker: false) ||
-            _map.TileIndicesFor(duty.Target, gridComp, Transform(part).Coordinates) != duty.Tile)
-        {
-            Log.Info($"{ToPrettyString(who)} could not put the flatpack down on {duty.Tile}");
-            if (!_container.IsEntityInContainer(part))
-                PickUp(who, part);
-            return DutyProgress.Failed;
-        }
-
-        // Pulse it with the multitool: the game's own unpacking, with its usual delay.
-        if (!UseTool(who, Pulsing, part, "a multitool"))
-            return DutyProgress.Failed;
-
-        duty.Item = part;
-        return DutyProgress.Working;
     }
 
     /// <summary>
@@ -734,6 +874,8 @@ public sealed partial class ColonyDutySystem
                     var score = (middle - centroid).Length() * 2f + (new Vector2(spot.X, spot.Y) - here).Length() * 0.3f;
                     if (spot == ctl && xform.Anchored)
                         score -= 100f; // already set up there: keep it
+
+                    score -= square.Count(t => HasShield(grid, t)) * 4f; // reuse shielding that's already built
 
                     if (score < bestScore)
                     {

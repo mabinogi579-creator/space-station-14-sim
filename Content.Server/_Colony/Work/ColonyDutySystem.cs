@@ -12,6 +12,7 @@ using Content.Shared.Hands.Components;
 using Content.Shared.Hands.EntitySystems;
 using Content.Shared.Interaction;
 using Content.Shared.Inventory;
+using Content.Shared.Item.ItemToggle;
 using Content.Shared.Lock;
 using Content.Shared.Maps;
 using Content.Shared.Mobs.Components;
@@ -36,7 +37,9 @@ public enum DutyKind
     OpenCrate,
     FetchItem,
     StowTools,
-    PlaceAmePart,
+    LayFlatpack,
+    ConvertFlatpack,
+    WeldShield,
     FuelAme,
     EjectEmptyJar,
     StartAme,
@@ -102,6 +105,7 @@ public sealed partial class ColonyDutySystem : EntitySystem
     [Dependency] private IGameTiming _timing = default!;
     [Dependency] private InventorySystem _inventory = default!;
     [Dependency] private ItemSlotsSystem _slots = default!;
+    [Dependency] private ItemToggleSystem _toggle = default!;
     [Dependency] private LockSystem _lock = default!;
     [Dependency] private PowerSolarSystem _solar = default!;
     [Dependency] private PullingSystem _pulling = default!;
@@ -228,7 +232,7 @@ public sealed partial class ColonyDutySystem : EntitySystem
     private void ReleaseFor(Duty duty)
     {
         Release(duty.Key);
-        if (duty.Kind == DutyKind.PlaceAmePart || duty.Kind == DutyKind.HaulAmeController)
+        if (duty.Kind is DutyKind.ConvertFlatpack or DutyKind.WeldShield or DutyKind.HaulAmeController)
             Release($"stand{duty.StandTile}");
     }
 
@@ -485,6 +489,7 @@ public sealed partial class ColonyDutySystem : EntitySystem
             if (!HasComp<ToolComponent>(held))
                 continue;
 
+            _toggle.TryDeactivate(held, who, showPopup: false);
             if (_inventory.TryGetSlotEntity(who, "belt", out var belt) && _bags.Insert(belt.Value, held, out _, user: who, playSound: false))
                 continue;
 
