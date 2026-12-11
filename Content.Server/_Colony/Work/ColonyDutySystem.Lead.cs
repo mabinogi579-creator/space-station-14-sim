@@ -36,11 +36,14 @@ public sealed partial class ColonyDutySystem
     /// <summary>How long without progress before the lead comes to look.</summary>
     private static readonly TimeSpan StallTime = TimeSpan.FromSeconds(90);
 
-    private static readonly DutyKind[] AmeKinds =
+    /// <summary>
+    /// Tasks that really move the engine forward. Fetching things or grabbing the controller don't count: someone
+    /// grabbing a stuck controller over and over isn't progress.
+    /// </summary>
+    private static readonly DutyKind[] ProgressKinds =
     {
-        DutyKind.OpenCrate, DutyKind.LayFlatpack, DutyKind.ConvertFlatpack, DutyKind.WeldShield, DutyKind.FuelAme,
-        DutyKind.EjectEmptyJar, DutyKind.StartAme, DutyKind.AdjustAme, DutyKind.UnboltAmeController,
-        DutyKind.GrabAmeController, DutyKind.HaulAmeController,
+        DutyKind.LayFlatpack, DutyKind.ConvertFlatpack, DutyKind.WeldShield, DutyKind.FuelAme, DutyKind.EjectEmptyJar,
+        DutyKind.StartAme, DutyKind.AdjustAme, DutyKind.HaulAmeController,
     };
 
     private void ResetLead()
@@ -56,8 +59,12 @@ public sealed partial class ColonyDutySystem
     {
         if (ok)
         {
-            _failures.Remove(duty.Key);
-            if (AmeKinds.Contains(duty.Kind))
+            // Getting hold of the controller isn't the same as getting it into place: those failures keep counting
+            // until it's actually bolted down.
+            if (duty.Key != "amectl" || duty.Kind == DutyKind.HaulAmeController)
+                _failures.Remove(duty.Key);
+
+            if (ProgressKinds.Contains(duty.Kind))
                 _lastAmeProgress = _timing.CurTime;
             return;
         }
@@ -85,6 +92,8 @@ public sealed partial class ColonyDutySystem
         var running = controller.Injecting && cores > 0 && supply > 0;
         var stalled = now - _lastAmeProgress > StallTime;
         var failing = _failures.Values.Any(f => f >= 3);
+        if (failing)
+            Log.Info($"AME tasks failing: {string.Join(", ", _failures.Where(f => f.Value >= 3).Select(f => $"{f.Key} x{f.Value}"))}");
         if (running && !failing)
             return;
 

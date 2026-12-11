@@ -218,7 +218,9 @@ public sealed partial class ColonyDutySystem : EntitySystem
 
         foreach (var (who, (duty, started)) in _active.ToList())
         {
-            if (now - started < GiveUpAfter + TimeSpan.FromSeconds(duty.Duration))
+            // The lead may have to walk the length of the station to get there: give them longer.
+            var limit = duty.Kind == DutyKind.InspectAme ? TimeSpan.FromSeconds(180) : GiveUpAfter;
+            if (now - started < limit + TimeSpan.FromSeconds(duty.Duration))
                 continue;
 
             _active.Remove(who);

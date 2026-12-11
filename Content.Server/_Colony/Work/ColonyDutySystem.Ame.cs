@@ -90,6 +90,29 @@ public sealed partial class ColonyDutySystem
         var ctlTile = _map.TileIndicesFor(grid, gridComp, xform.Coordinates);
         var inPlace = xform.Anchored && ctlTile == layout.ControllerTile;
 
+        if (inPlace)
+            _failures.Remove("amectl");
+
+        // 0. A loose controller that won't come free after a couple of tries is wedged in the shielding: take the
+        //    pieces around it off (they get rebuilt once it's in place).
+        if (!inPlace && !xform.Anchored && !_pulling.IsPulled(ctl) && _failures.GetValueOrDefault("amectl") >= 2)
+        {
+            var wedged = false;
+            var shields = EntityQueryEnumerator<AmeShieldComponent, TransformComponent>();
+            while (shields.MoveNext(out var sid, out _, out var sx))
+            {
+                if (sx.GridUid != grid || !sx.Anchored)
+                    continue;
+
+                var t = _map.TileIndicesFor(grid, gridComp, sx.Coordinates);
+                if (Math.Abs(t.X - ctlTile.X) <= 1 && Math.Abs(t.Y - ctlTile.Y) <= 1 && _toClear.Add(sid))
+                    wedged = true;
+            }
+
+            if (wedged)
+                Think(who, "ame-wedged", $"{name} realises the AME controller is wedged into the shielding and won't budge. The pieces around it will have to be welded off first");
+        }
+
         // 1. The controller: bolted down, on the HV wire, where the plan says.
         if (!inPlace && !IsClaimedByOther("amectl", who))
         {
@@ -883,9 +906,9 @@ public sealed partial class ColonyDutySystem
         if (layout == null || xform.GridUid is not { } grid || !TryComp(grid, out MapGridComponent? gridComp))
             return "No plan for the AME.";
 
+        // Fuel comes out onto the floor, as it would if someone pulled it.
         _ame.SetInjecting(ctl, false, null, ame);
-        if (ame.FuelSlot.Item is { } jar)
-            Del(jar);
+        _slots.TryEject(ctl, ame.FuelSlot, null, out _);
 
         if (xform.Anchored)
             _transform.Unanchor(ctl, xform);
@@ -902,7 +925,7 @@ public sealed partial class ColonyDutySystem
         }
 
         _lastAmeProgress = _timing.CurTime - TimeSpan.FromSeconds(60);
-        return $"Jammed: controller loose at {corner}, shielding on the other 8 tiles, no fuel.";
+        return $"Jammed: controller loose at {corner}, shielding on the other 8 tiles, fuel jar popped out onto the floor.";
     }
 
     // ------------------------------------------------------------------ planning
