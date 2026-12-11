@@ -47,6 +47,7 @@ public enum DutyKind
     CheckAme,
     UnboltAmeController,
     InspectAme,
+    ReadPowerMonitor,
     GrabAmeController,
     HaulAmeController,
 }
@@ -395,6 +396,10 @@ public sealed partial class ColonyDutySystem : EntitySystem
 
             case DutyKind.InspectAme:
                 Inspect(who, duty.Target);
+                return DutyProgress.Done;
+
+            case DutyKind.ReadPowerMonitor:
+                ReadMonitor(who);
                 return DutyProgress.Done;
         }
 

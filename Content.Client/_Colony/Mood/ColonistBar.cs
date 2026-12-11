@@ -41,6 +41,7 @@ public sealed class ColonistBar : BoxContainer
     private readonly BoxContainer _list;
 
     private EntityUid _lastClicked;
+    private EntityUid _pendingClick;
     private float _clock;
     private float _lastClickTime;
     private bool _built;
@@ -108,6 +109,14 @@ public sealed class ColonistBar : BoxContainer
     {
         base.FrameUpdate(args);
         _clock += args.DeltaSeconds;
+
+        // A single click that wasn't followed by a second one: open the mood window now.
+        if (_pendingClick.IsValid() && _clock - _lastClickTime >= 0.35f)
+        {
+            var clicked = _pendingClick;
+            _pendingClick = default;
+            _onClick(clicked);
+        }
 
         _possessButton.Text = IsGhost() ? "Drop in here" : "Pop out (ghost)";
 
@@ -218,18 +227,21 @@ public sealed class ColonistBar : BoxContainer
         button.AddChild(panel);
         button.OnPressed += _ =>
         {
-            // Two clicks on the same portrait within half a second = double click.
+            // Two clicks on the same portrait within 0.35 s = double click: jump to them and follow.
+            // A single click only opens their mood window once that time has passed, so the window doesn't pop up
+            // over the menu and swallow the second click.
             var now = _clock;
-            if (_lastClicked == target && now - _lastClickTime < 0.5f)
+            if (_lastClicked == target && now - _lastClickTime < 0.35f)
             {
                 _lastClicked = default;
+                _pendingClick = default;
                 _onDoubleClick(target);
                 return;
             }
 
             _lastClicked = target;
             _lastClickTime = now;
-            _onClick(target);
+            _pendingClick = target;
         };
 
         return button;

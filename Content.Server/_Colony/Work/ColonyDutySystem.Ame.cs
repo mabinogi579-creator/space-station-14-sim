@@ -666,15 +666,16 @@ public sealed partial class ColonyDutySystem
 
                 Log.Info($"{ToPrettyString(who)} checked the AME: {AmeStatus(duty.Target, ame)}");
                 var (cores, supply, fuel) = AmeReading(duty.Target, ame);
-                if (cores > 0 && supply > 0)
+                if (cores > 0 && ame.Injecting)
                 {
-                    ColonyAiLog.Action(EntityManager, who,
-                        $"{name} checks the antimatter engine: {cores} core{(cores == 1 ? "" : "s")}, making {supply / 1000f:0} kW, fuel {fuel}");
+                    // The power reading only updates every few seconds, so 0 right after starting is normal.
+                    ColonyAiLog.Action(EntityManager, who, supply > 0
+                        ? $"{name} checks the antimatter engine: {cores} core{(cores == 1 ? "" : "s")}, making {supply / 1000f:0} kW, fuel {fuel}"
+                        : $"{name} checks the antimatter engine: {cores} core{(cores == 1 ? "" : "s")}, injecting, the power reading is still coming up");
                 }
                 else
                 {
-                    ColonyAiLog.Action(EntityManager, who, $"{name} checks the antimatter engine and frowns: it isn't making any power");
-                    _ameLayouts.Remove(duty.Target);
+                    ColonyAiLog.Action(EntityManager, who, $"{name} checks the antimatter engine and frowns: it isn't running");
                 }
 
                 return DutyProgress.Done;
@@ -947,6 +948,33 @@ public sealed partial class ColonyDutySystem
 
         var ctl = _map.TileIndicesFor(grid, gridComp, xform.Coordinates);
         Vector2i[] dirs = { new(0, 1), new(0, -1), new(1, 0), new(-1, 0) };
+
+        // Already built and sound (controller bolted on the wire, a full 3x3 of shielding against it): that's the plan.
+        // Never tear down a working engine to match some other idea of where it should go.
+        if (xform.Anchored && HasHvCable(grid, gridComp, ctl))
+        {
+            foreach (var d in dirs)
+            {
+                var touch = ctl + d;
+                for (var ox = 0; ox < 3; ox++)
+                for (var oy = 0; oy < 3; oy++)
+                {
+                    var origin = touch - new Vector2i(ox, oy);
+                    var square = new List<Vector2i>();
+                    for (var y = 0; y < 3; y++)
+                    for (var x = 0; x < 3; x++)
+                        square.Add(origin + new Vector2i(x, y));
+
+                    if (square.Contains(ctl) || !square.All(t => HasShield(grid, t)))
+                        continue;
+
+                    var existing = new AmeLayout { Square = square, ControllerTile = ctl };
+                    _ameLayouts[controller] = existing;
+                    Log.Info($"AME plan: keeping the engine that's already built (controller at {ctl}, block centred on {square[4]})");
+                    return existing;
+                }
+            }
+        }
 
         // The room: walkable tiles reachable from the controller without going through a door.
         var room = new HashSet<Vector2i>();

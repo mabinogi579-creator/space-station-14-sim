@@ -53,6 +53,8 @@ public sealed partial class ColonyDutySystem
         _inspector = default;
         _nextInspection = TimeSpan.Zero;
         _lastAmeProgress = TimeSpan.Zero;
+        _nextMonitorCheck = TimeSpan.Zero;
+        _lastBatteryLevel = -1f;
     }
 
     private void NoteOutcome(EntityUid who, Duty duty, bool ok)
@@ -69,44 +71,60 @@ public sealed partial class ColonyDutySystem
             return;
         }
 
-        _failures[duty.Key] = _failures.GetValueOrDefault(duty.Key) + 1;
+        var count = _failures.GetValueOrDefault(duty.Key) + 1;
+        _failures[duty.Key] = count;
+        if (count == 3 && AmeRelated(duty.Kind))
+            Report(who, duty);
     }
+
+    private static bool AmeRelated(DutyKind kind) => kind is not (DutyKind.AlignSolars or DutyKind.StowTools
+        or DutyKind.InspectAme or DutyKind.ReadPowerMonitor or DutyKind.CheckAme);
 
     // ------------------------------------------------------------------ deciding to step in
 
-    /// <summary>Checks every couple of seconds whether the lead should come and look at the engine.</summary>
+    /// <summary>
+    /// The lead doesn't magically know the engine is in trouble. They find out two ways: reading the station's
+    /// power monitor on their rounds (see MonitorDuty), or an engineer radioing in that they're stuck (see Report).
+    /// </summary>
     private void Supervise(TimeSpan now)
     {
         if (_lastAmeProgress == TimeSpan.Zero)
             _lastAmeProgress = now;
+    }
 
-        if (now < _nextInspection || (_inspector.IsValid() && _active.ContainsKey(_inspector)))
-            return;
-
-        var controller = EntityQuery<AmeControllerComponent>().FirstOrDefault();
-        if (controller == null)
-            return;
-
-        var ctl = controller.Owner;
-        var (cores, supply, _) = AmeReading(ctl, controller);
-        var running = controller.Injecting && cores > 0 && supply > 0;
-        var stalled = now - _lastAmeProgress > StallTime;
-        var failing = _failures.Values.Any(f => f >= 3);
-        if (failing)
-            Log.Info($"AME tasks failing: {string.Join(", ", _failures.Where(f => f.Value >= 3).Select(f => $"{f.Key} x{f.Value}"))}");
-        if (running && !failing)
-            return;
-
-        if (!stalled && !failing)
-            return;
-
+    /// <summary>
+    /// An engineer who keeps failing at something calls it in on the engineering radio, and the lead comes to look.
+    /// </summary>
+    private void Report(EntityUid who, Duty duty)
+    {
         var lead = Lead();
-        if (lead == null)
+        if (lead == null || _timing.CurTime < _nextInspection)
             return;
+
+        var what = duty.Kind switch
+        {
+            DutyKind.GrabAmeController or DutyKind.HaulAmeController or DutyKind.UnboltAmeController =>
+                "I can't get the AME controller onto the wire, it's stuck",
+            DutyKind.LayFlatpack or DutyKind.FetchItem => "I can't get a flatpack where it needs to go",
+            DutyKind.ConvertFlatpack => "I can't get to one of the AME flatpacks to unpack it",
+            DutyKind.WeldShield => "I can't get that shielding off",
+            DutyKind.FuelAme or DutyKind.EjectEmptyJar => "I can't get the fuel sorted on the AME",
+            _ => $"I'm stuck on the {duty.Kind}",
+        };
+
+        if (lead.Value != who)
+        {
+            var chief = TryComp(lead.Value, out ColonyWorkComponent? w) && w.Job == "ChiefEngineer" ? "Chief" : Name(lead.Value).Split(' ')[0];
+            _chat.TrySendInGameICMessage(who, $":e {chief}, {what}.", InGameICChatType.Speak, false, ignoreActionBlocker: true);
+        }
+        else
+        {
+            Think(who, $"report{duty.Key}", $"{Name(who)} can't get it to work and decides to look over the whole setup");
+        }
 
         _inspector = lead.Value;
-        _nextInspection = now + TimeSpan.FromSeconds(75);
-        Log.Info($"{ToPrettyString(lead.Value)} is going to inspect the AME (stalled {stalled}, failing {failing})");
+        _nextInspection = _timing.CurTime + TimeSpan.FromSeconds(75);
+        Log.Info($"{ToPrettyString(who)} reports a problem ({duty.Kind}); {ToPrettyString(lead.Value)} will inspect");
     }
 
     /// <summary>The Chief Engineer if there is one, otherwise the engineer who's been here longest.</summary>
@@ -134,7 +152,7 @@ public sealed partial class ColonyDutySystem
     private Duty? InspectionDuty(EntityUid who, EntityUid station)
     {
         if (who != _inspector)
-            return null;
+            return MonitorDuty(who, station);
 
         var controller = FindOnStation<AmeControllerComponent>(station);
         if (controller == null)
@@ -152,8 +170,108 @@ public sealed partial class ColonyDutySystem
             Range = 2.5f,
             Duration = 3f,
             Key = "inspect",
-            Note = $"{Name(who)}, {title}, comes down to the AME room to see why the engine isn't running yet",
+            Note = $"{Name(who)}, {title}, heads down to the AME room to see what's going on",
         };
+    }
+
+    // ------------------------------------------------------------------ rounds: the power monitor
+
+    private TimeSpan _nextMonitorCheck;
+    private float _lastBatteryLevel = -1f;
+
+    /// <summary>How often the lead reads the power monitor.</summary>
+    private static readonly TimeSpan MonitorEvery = TimeSpan.FromMinutes(3);
+
+    /// <summary>Every few minutes the lead goes to a power monitoring console and reads it.</summary>
+    private Duty? MonitorDuty(EntityUid who, EntityUid station)
+    {
+        if (who != Lead())
+            return null;
+
+        var now = _timing.CurTime;
+        if (_nextMonitorCheck == TimeSpan.Zero)
+            _nextMonitorCheck = now + TimeSpan.FromSeconds(90); // settle in first
+
+        if (now < _nextMonitorCheck || IsClaimedByOther("monitor", who))
+            return null;
+
+        var here = _transform.GetWorldPosition(who);
+        EntityUid? best = null;
+        var bestDist = float.MaxValue;
+        var query = EntityQueryEnumerator<Content.Shared.Power.PowerMonitoringConsoleComponent, TransformComponent>();
+        while (query.MoveNext(out var uid, out _, out var xform))
+        {
+            if (_station.GetOwningStation(uid, xform) != station)
+                continue;
+
+            var dist = (_transform.GetWorldPosition(xform) - here).Length();
+            if (dist < bestDist)
+            {
+                bestDist = dist;
+                best = uid;
+            }
+        }
+
+        if (best == null)
+            return null;
+
+        _nextMonitorCheck = now + MonitorEvery;
+        Claim("monitor", who, 120);
+        return new Duty
+        {
+            Kind = DutyKind.ReadPowerMonitor, Target = best.Value, Spot = Transform(best.Value).Coordinates,
+            Range = 1.4f, Duration = 4f, Key = "monitor",
+        };
+    }
+
+    /// <summary>
+    /// Reads the power monitor like a player would: what the antimatter engine is putting out, and whether the
+    /// station's batteries (SMES) are filling up or running down. If the engine isn't supplying anything, they go
+    /// and see why.
+    /// </summary>
+    private void ReadMonitor(EntityUid who)
+    {
+        var name = Name(who);
+        var ameText = "no antimatter engine on the network";
+        var amePowered = false;
+        var controllers = EntityQueryEnumerator<AmeControllerComponent>();
+        if (controllers.MoveNext(out var ctl, out _))
+        {
+            var supply = TryComp(ctl, out Content.Server.Power.Components.PowerSupplierComponent? sup) ? sup.MaxSupply : 0f;
+            amePowered = supply > 0;
+            ameText = amePowered ? $"the antimatter engine is putting out {supply / 1000f:0} kW" : "the antimatter engine isn't supplying anything";
+        }
+
+        // The station's big batteries.
+        float total = 0, count = 0;
+        var batteries = EntityQueryEnumerator<Content.Shared.Power.Components.BatteryComponent, MetaDataComponent>();
+        var batterySys = EntityManager.System<Content.Shared.Power.EntitySystems.SharedBatterySystem>();
+        while (batteries.MoveNext(out var uid, out var battery, out var meta))
+        {
+            if (meta.EntityPrototype?.ID.Contains("SMES", StringComparison.OrdinalIgnoreCase) != true)
+                continue;
+
+            total += batterySys.GetChargeLevel((uid, battery));
+            count++;
+        }
+
+        var level = count > 0 ? total / count : -1f;
+        var trend = level < 0 ? "" :
+            _lastBatteryLevel < 0 ? $", the batteries are at {level * 100:0}%" :
+            level > _lastBatteryLevel + 0.005f ? $", the batteries are charging ({level * 100:0}%)" :
+            level < _lastBatteryLevel - 0.005f ? $", the batteries are running down ({level * 100:0}%)" :
+            $", the batteries are holding at {level * 100:0}%";
+        _lastBatteryLevel = level;
+
+        if (amePowered)
+        {
+            Think(who, "monitor-ok", $"{name} checks the power monitor: {ameText}{trend}");
+            return;
+        }
+
+        Think(who, "monitor-bad", $"{name} checks the power monitor: {ameText}{trend}. Time to go and see why");
+        _inspector = who;
+        _nextInspection = _timing.CurTime + TimeSpan.FromSeconds(75);
     }
 
     // ------------------------------------------------------------------ looking and sorting it out
