@@ -23,6 +23,19 @@ namespace Content.Server._Colony.Ai;
 
 internal static class ColonyAiLog
 {
+    /// <summary>
+    /// The game's own rule for whether this body can eat something at all: a stomach that can digest it.
+    /// (Plushies, paper, cloth and so on are "edible", but only for species built for it, like moths.)
+    /// </summary>
+    public static bool CanDigest(IEntityManager ent, EntityUid eater, EntityUid food)
+    {
+        var body = ent.System<Content.Shared.Body.BodySystem>();
+        if (!body.TryGetOrgansWithComponent<Content.Shared.Body.Components.StomachComponent>(eater, out var stomachs))
+            return true;
+
+        return ent.System<IngestionSystem>().IsDigestibleBy(food, stomachs, out _);
+    }
+
     private static readonly Dictionary<string, long> LastSeen = new();
 
     /// <summary>Writes to the server log. The same message is skipped for 5 seconds, because planning repeats itself a lot.</summary>
@@ -281,6 +294,12 @@ public sealed partial class PickLooseEdibleOperator : HTNOperator
             if (_ingestion.IsEmpty(edible))
             {
                 empty++;
+                continue;
+            }
+
+            if (!ColonyAiLog.CanDigest(_ent, owner, edible.Owner))
+            {
+                notAllowed++;
                 continue;
             }
 

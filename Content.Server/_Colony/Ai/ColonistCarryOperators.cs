@@ -40,6 +40,9 @@ internal static class ColonyCarry
             if (ingestion.IsEmpty((held, edible)))
                 continue;
 
+            if (!ColonyAiLog.CanDigest(ent, who, held))
+                continue;
+
             var protoId = ent.GetComponent<MetaDataComponent>(held).EntityPrototype?.ID;
             if (!ColonyAiLog.Allows(diet, protoId, false))
                 continue;
