@@ -462,8 +462,7 @@ public sealed partial class ColonyDutySystem : EntitySystem
                 {
                     foreach (var held in _hands.EnumerateHeld((who, hands)).ToList())
                     {
-                        if (held != tool && !HasComp<Content.Shared.Inventory.VirtualItem.VirtualItemComponent>(held) &&
-                            ProtoOf(held) != "AmePartFlatpack")
+                        if (held != tool && !HasComp<Content.Shared.Inventory.VirtualItem.VirtualItemComponent>(held))
                         {
                             _hands.TryDrop((who, hands), held);
                             break;

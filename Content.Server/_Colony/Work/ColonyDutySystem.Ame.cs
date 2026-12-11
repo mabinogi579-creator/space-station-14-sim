@@ -254,6 +254,10 @@ public sealed partial class ColonyDutySystem
         if (missing.Count == 0)
             return null;
 
+        // A spare flatpack in hand that no tile needs: set it down out of the way.
+        if (heldPart.IsValid() && missing.All(t => FlatpackOn(grid, gridComp, t) != null))
+            _hands.TryDrop(who, heldPart);
+
         // b. Lay out the flatpacks: stand on each empty tile and put one down.
         var needPack = missing.Where(t => FlatpackOn(grid, gridComp, t) == null).ToList();
         if (needPack.Count > 0)
@@ -277,7 +281,14 @@ public sealed partial class ColonyDutySystem
                 return null;
             }
 
-            // Fetch one that isn't already laid out.
+            // Fetch one that isn't already laid out, unless enough are already being carried over.
+            var carried = _active.Count(a => a.Key != who &&
+                (a.Value.Duty.Kind == DutyKind.LayFlatpack ||
+                 a.Value.Duty.Kind == DutyKind.FetchItem && Exists(a.Value.Duty.Target) && ProtoOf(a.Value.Duty.Target) == AmePartProto)) +
+                _hands.EnumerateHeld(who).Count(h => ProtoOf(h) == AmePartProto);
+            if (carried >= needPack.Count)
+                return null;
+
             var part = NearestLoose(station, who, e => ProtoOf(e) == AmePartProto && !IsClaimedByOther($"item{e}", who) &&
                                                        !layout.Square.Contains(TileOf(e)));
             if (part != null)
@@ -315,6 +326,10 @@ public sealed partial class ColonyDutySystem
             .OrderBy(x => x.Access)
             .ThenBy(x => x.Tile == center ? 0 : 1);
 
+        // One engineer at a time with the multitool: in a 3x3 space, more just stand on each other's tiles.
+        if (IsClaimedByOther("ame-converting", who))
+            return null;
+
         foreach (var (tile, _) in order)
         {
             var key = $"convert{tile}";
@@ -326,6 +341,7 @@ public sealed partial class ColonyDutySystem
                 continue;
 
             Claim(key, who, 60);
+            Claim("ame-converting", who, 30);
             Claim($"stand{stand.Value}", who, 60);
             return new Duty
             {
