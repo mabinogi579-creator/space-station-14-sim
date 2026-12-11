@@ -46,6 +46,7 @@ public enum DutyKind
     AdjustAme,
     CheckAme,
     UnboltAmeController,
+    InspectAme,
     GrabAmeController,
     HaulAmeController,
 }
@@ -157,6 +158,7 @@ public sealed partial class ColonyDutySystem : EntitySystem
             _avoid.Clear();
             _thoughts.Clear();
             ResetAme();
+            ResetLead();
         });
     }
 
@@ -187,6 +189,7 @@ public sealed partial class ColonyDutySystem : EntitySystem
     {
         ReleaseFor(duty);
         Avoid(who, duty);
+        NoteOutcome(who, duty, false); // counts as a failure, so the lead notices if it keeps happening
     }
 
     public void EndDuty(EntityUid who, Duty duty, bool ok)
@@ -195,6 +198,8 @@ public sealed partial class ColonyDutySystem : EntitySystem
         ReleaseFor(duty);
         if (!ok)
             Avoid(who, duty);
+
+        NoteOutcome(who, duty, ok);
 
         Log.Info($"{ToPrettyString(who)} {(ok ? "finished" : "failed")} {duty.Kind}");
     }
@@ -209,6 +214,7 @@ public sealed partial class ColonyDutySystem : EntitySystem
         _nextWatchdog = 2f;
         var now = _timing.CurTime;
         WatchAme(now);
+        Supervise(now);
 
         foreach (var (who, (duty, started)) in _active.ToList())
         {
@@ -225,6 +231,7 @@ public sealed partial class ColonyDutySystem : EntitySystem
                 _htn.ShutdownPlan(htn);
             }
 
+            NoteOutcome(who, duty, false);
             Log.Info($"{ToPrettyString(who)} gave up on {duty.Kind} after {(int) (now - started).TotalSeconds}s");
         }
     }
@@ -266,7 +273,7 @@ public sealed partial class ColonyDutySystem : EntitySystem
         if (station == null)
             return null;
 
-        return SolarDuty(who, station.Value) ?? AmeDuty(who, station.Value) ?? StowDuty(who);
+        return InspectionDuty(who, station.Value) ?? SolarDuty(who, station.Value) ?? AmeDuty(who, station.Value) ?? StowDuty(who);
     }
 
     private Duty? SolarDuty(EntityUid who, EntityUid station)
@@ -382,6 +389,10 @@ public sealed partial class ColonyDutySystem : EntitySystem
 
             case DutyKind.StowTools:
                 StowTools(who);
+                return DutyProgress.Done;
+
+            case DutyKind.InspectAme:
+                Inspect(who, duty.Target);
                 return DutyProgress.Done;
         }
 

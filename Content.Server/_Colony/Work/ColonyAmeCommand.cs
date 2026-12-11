@@ -13,6 +13,7 @@ namespace Content.Server._Colony.Work;
 ///   colonyame            report what every AME controller and core is doing (what the controller screen
 ///                        shows, and what each core piece is being drawn as)
 ///   colonyame build      set it up instantly exactly as the engineers' plan says, fuel it and start it
+///   colonyame jam        wedge the controller into a corner of the block, unfuelled, to test how they recover
 /// </summary>
 [AdminCommand(AdminFlags.Debug)]
 public sealed class ColonyAmeCommand : IConsoleCommand
@@ -21,7 +22,7 @@ public sealed class ColonyAmeCommand : IConsoleCommand
 
     public string Command => "colonyame";
     public string Description => "Reports the antimatter engine's state, or builds it instantly per the engineers' plan.";
-    public string Help => "colonyame [build]";
+    public string Help => "colonyame [build|jam]";
 
     public void Execute(IConsoleShell shell, string argStr, string[] args)
     {
@@ -29,6 +30,12 @@ public sealed class ColonyAmeCommand : IConsoleCommand
         if (args.Length > 0 && args[0] == "build")
         {
             shell.WriteLine(duties.DebugBuildAme());
+            return;
+        }
+
+        if (args.Length > 0 && args[0] == "jam")
+        {
+            shell.WriteLine(duties.DebugJamAme());
             return;
         }
 

@@ -76,6 +76,21 @@ public sealed class ColonySetupSystem : EntitySystem
         ev.Handled = true;
     }
 
+    /// <summary>Spawns the scenario's crew with nobody connected (for testing on a server with no players).</summary>
+    public string DebugSpawnCrew()
+    {
+        if (_crewSpawned)
+            return "The crew is already here.";
+
+        var query = EntityQueryEnumerator<Content.Shared.Station.Components.StationDataComponent>();
+        if (!query.MoveNext(out var station, out _))
+            return "No station.";
+
+        _crewSpawned = true;
+        SpawnCrew(station);
+        return $"Spawned the crew on {ToPrettyString(station)}.";
+    }
+
     private void SpawnCrew(EntityUid station)
     {
         var id = _cfg.GetCVar(ColonyCVars.Scenario);

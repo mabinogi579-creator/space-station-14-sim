@@ -135,7 +135,7 @@ public sealed partial class ColonyDutySystem
 
         // 2. The shielding, the guidebook way: lay out all the flatpacks in the 3x3 first, then go round with a
         // multitool turning each into shielding. Shielding in the wrong place gets welded back into a flatpack.
-        var shieldDuty = ShieldDuty(who, station, grid, gridComp, layout, heldPart, name);
+        var shieldDuty = ShieldDuty(who, station, grid, gridComp, layout, heldPart, name, inPlace);
         if (shieldDuty != null)
             return shieldDuty;
 
@@ -189,7 +189,9 @@ public sealed partial class ColonyDutySystem
                 };
             }
 
-            Think(who, "ame-nofuel", $"{name} needs antimatter fuel for the engine, but can't find any jars");
+            // Only worth saying if there really are none (not just that someone else is already fetching one).
+            if (NearestLoose(station, who, e => ProtoOf(e) == AmeJarProto && JarFuel(e) > 0) == null)
+                Think(who, "ame-nofuel", $"{name} needs antimatter fuel for the engine, but can't find any jars");
             return null;
         }
 
@@ -227,7 +229,7 @@ public sealed partial class ColonyDutySystem
     }
 
     private Duty? ShieldDuty(EntityUid who, EntityUid station, EntityUid grid, MapGridComponent gridComp, AmeLayout layout,
-        EntityUid heldPart, string name)
+        EntityUid heldPart, string name, bool controllerInPlace)
     {
         // a. Shielding somewhere it shouldn't be (an old or wrong setup): weld it back into a flatpack.
         foreach (var (stray, tile) in StrayShields(grid, gridComp, layout))
@@ -246,13 +248,32 @@ public sealed partial class ColonyDutySystem
             {
                 Kind = DutyKind.WeldShield, Target = grid, Item = stray, Tile = tile, StandTile = stand.Value,
                 Spot = _map.GridTileToLocal(grid, gridComp, stand.Value), Range = 0.15f, Duration = 0.5f, Key = key,
-                Note = $"{name} spots AME shielding that doesn't belong to the engine's layout, and gets a welder to take it apart",
+                Note = layout.Square.Contains(tile)
+                    ? $"{name} gets a welder to take a piece of the AME shielding off for now, to get at what's behind it"
+                    : $"{name} spots AME shielding that doesn't belong to the engine's layout, and gets a welder to take it apart",
             };
         }
 
         var missing = layout.Square.Where(t => !HasShield(grid, t)).ToList();
         if (missing.Count == 0)
             return null;
+
+        // A gap nobody can get to (shielding all round it): weld off a neighbouring piece to get in. It gets rebuilt
+        // after, the same as any other missing piece.
+        foreach (var gap in missing.Where(t => OpenSides(grid, gridComp, t, layout, missing) == 0))
+        {
+            Vector2i[] dirs = { new(0, 1), new(0, -1), new(1, 0), new(-1, 0) };
+            var way = dirs.Select(d => gap + d)
+                .Where(n => layout.Square.Contains(n) && HasShield(grid, n))
+                .OrderByDescending(n => dirs.Count(d => !layout.Contains(n + d) && Walkable(grid, gridComp, n + d)))
+                .FirstOrDefault();
+            var shield = ShieldAt(grid, gridComp, way);
+            if (shield == null || _toClear.Contains(shield.Value))
+                continue;
+
+            _toClear.Add(shield.Value);
+            Think(who, $"gap{gap}", $"{name} sees the gap in the AME shielding at the {(gap == layout.Square[4] ? "centre" : "edge")} is boxed in, so a piece next to it has to come off first");
+        }
 
         // A spare flatpack in hand that no tile needs: set it down out of the way.
         if (heldPart.IsValid() && missing.All(t => FlatpackOn(grid, gridComp, t) != null))
@@ -317,7 +338,15 @@ public sealed partial class ColonyDutySystem
             return null;
         }
 
-        // c. All laid out: multitool them, starting with whichever tile is about to become hardest to reach.
+        // c. Not before the controller is bolted down in its spot: shielding is solid, and a controller still
+        //    being pulled into place gets stuck on it.
+        if (!controllerInPlace)
+        {
+            Think(who, "ame-waitctl", $"{name} holds off on the multitool until the AME controller is bolted down in its spot");
+            return null;
+        }
+
+        // d. All laid out: multitool them, starting with whichever tile is about to become hardest to reach.
         //    (You have to stand right beside a flatpack to use a tool on it, and shielding blocks the way.)
         var center = layout.Square[4];
         var order = missing
@@ -403,11 +432,24 @@ public sealed partial class ColonyDutySystem
                 continue;
 
             var tile = _map.TileIndicesFor(grid, gridComp, xform.Coordinates);
-            if (layout.Square.Contains(tile) || (tile - centre).Length > 10)
+            var markedForClearing = _toClear.Contains(uid);
+            if (!markedForClearing && (layout.Square.Contains(tile) || (tile - centre).Length > 10))
                 continue;
 
             yield return (uid, tile);
         }
+    }
+
+    private EntityUid? ShieldAt(EntityUid grid, MapGridComponent gridComp, Vector2i tile)
+    {
+        var anchored = _map.GetAnchoredEntitiesEnumerator(grid, gridComp, tile);
+        while (anchored.MoveNext(out var ent))
+        {
+            if (HasComp<AmeShieldComponent>(ent))
+                return ent;
+        }
+
+        return null;
     }
 
     /// <summary>An AME flatpack lying on this tile, if there is one.</summary>
@@ -824,6 +866,43 @@ public sealed partial class ColonyDutySystem
         _ame.SetInjectionAmount(ctl, 2, null, ame);
         _ame.SetInjecting(ctl, true, null, ame);
         return $"Built: controller at {layout.ControllerTile}, block centred on {layout.Square[4]}. {AmeStatus(ctl, ame)}";
+    }
+
+    /// <summary>
+    /// Recreates a jam for testing: controller loose and wedged into a corner of the block, shielding on the other
+    /// tiles, no fuel. The engineers (and their lead) have to sort it out.
+    /// </summary>
+    public string DebugJamAme()
+    {
+        var query = EntityQueryEnumerator<AmeControllerComponent>();
+        if (!query.MoveNext(out var ctl, out var ame))
+            return "No AME controller.";
+
+        var layout = AmeLayoutFor(ctl);
+        var xform = Transform(ctl);
+        if (layout == null || xform.GridUid is not { } grid || !TryComp(grid, out MapGridComponent? gridComp))
+            return "No plan for the AME.";
+
+        _ame.SetInjecting(ctl, false, null, ame);
+        if (ame.FuelSlot.Item is { } jar)
+            Del(jar);
+
+        if (xform.Anchored)
+            _transform.Unanchor(ctl, xform);
+
+        // The corner of the block nearest the controller's spot.
+        var corner = layout.Square.Where(t => t != layout.Square[4])
+            .OrderBy(t => (t - layout.ControllerTile).LengthSquared).ThenBy(t => t.Y).First();
+        _transform.SetCoordinates(ctl, _map.GridTileToLocal(grid, gridComp, corner));
+
+        foreach (var tile in layout.Square)
+        {
+            if (tile != corner && !HasShield(grid, tile))
+                Spawn("AmeShielding", _map.GridTileToLocal(grid, gridComp, tile));
+        }
+
+        _lastAmeProgress = _timing.CurTime - TimeSpan.FromSeconds(60);
+        return $"Jammed: controller loose at {corner}, shielding on the other 8 tiles, no fuel.";
     }
 
     // ------------------------------------------------------------------ planning
