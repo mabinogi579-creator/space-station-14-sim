@@ -297,12 +297,6 @@ public sealed partial class PickLooseEdibleOperator : HTNOperator
                 continue;
             }
 
-            if (!ColonyAiLog.CanDigest(_ent, owner, edible.Owner))
-            {
-                notAllowed++;
-                continue;
-            }
-
             if (ColonyAiLog.IsIgnored(owner, edible.Owner)
                 || ColonyAiLog.ClaimedByOther(edible.Owner, owner, 20_000)
                 || ColonyAiLog.IsSomeoneElsesPurchase(_ent, edible.Owner, owner))
@@ -322,6 +316,13 @@ public sealed partial class PickLooseEdibleOperator : HTNOperator
             if (value <= 0f)
             {
                 noValue++;
+                continue;
+            }
+
+            // Last, because it's the costly one: can this body digest it at all? (Plushies, paper...)
+            if (!ColonyAiLog.CanDigest(_ent, owner, edible.Owner))
+            {
+                notAllowed++;
                 continue;
             }
 

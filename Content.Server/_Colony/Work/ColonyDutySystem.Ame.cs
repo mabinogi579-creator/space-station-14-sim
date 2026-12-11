@@ -326,14 +326,11 @@ public sealed partial class ColonyDutySystem
             .OrderBy(x => x.Access)
             .ThenBy(x => x.Tile == center ? 0 : 1);
 
-        // One engineer at a time with the multitool: in a 3x3 space, more just stand on each other's tiles.
-        if (IsClaimedByOther("ame-converting", who))
-            return null;
-
         foreach (var (tile, _) in order)
         {
+            // Several engineers can work at once, as long as nobody picks a tile someone else is standing on.
             var key = $"convert{tile}";
-            if (IsClaimedByOther(key, who))
+            if (IsClaimedByOther(key, who) || IsClaimedByOther($"stand{tile}", who))
                 continue;
 
             var stand = BesideSpot(who, grid, gridComp, tile, layout, missing.ToHashSet());
@@ -341,7 +338,6 @@ public sealed partial class ColonyDutySystem
                 continue;
 
             Claim(key, who, 60);
-            Claim("ame-converting", who, 30);
             Claim($"stand{stand.Value}", who, 60);
             return new Duty
             {
@@ -367,8 +363,9 @@ public sealed partial class ColonyDutySystem
         foreach (var d in dirs)
         {
             var n = tile + d;
+            // Not where someone else stands, and not a tile someone else is about to turn into shielding.
             if (n == layout.ControllerTile || HasShield(grid, n) || !Walkable(grid, gridComp, n) ||
-                IsClaimedByOther($"stand{n}", who))
+                IsClaimedByOther($"stand{n}", who) || IsClaimedByOther($"convert{n}", who) || IsClaimedByOther($"weld{n}", who))
             {
                 continue;
             }

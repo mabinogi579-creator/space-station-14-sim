@@ -449,35 +449,54 @@ public sealed partial class ColonyDutySystem : EntitySystem
         if (!TryComp(who, out HandsComponent? hands))
             return false;
 
+        // Already holding it: make that the active hand. (The game says "no" if it already is; that's fine.)
         if (_hands.IsHolding((who, hands), tool, out var inHand))
-            return _hands.TrySetActiveHand((who, hands), inHand);
+        {
+            _hands.TrySetActiveHand((who, hands), inHand);
+            return hands.ActiveHandId == inHand;
+        }
 
         if (!_hands.ActiveHandIsEmpty((who, hands)))
         {
             if (!_hands.TryGetEmptyHand((who, hands), out var empty))
             {
-                // Make room: other tools back on the belt, anything else (a snack, say) put down.
+                // Make room, a step at a time: other tools back on the belt; let go of anything being pulled;
+                // then put down whatever is in the way.
                 StowTools(who);
+                if (!_hands.TryGetEmptyHand((who, hands), out empty) && _pulling.GetPulling(who) is { } pulled &&
+                    TryComp(pulled, out Content.Shared.Movement.Pulling.Components.PullableComponent? pullable))
+                {
+                    _pulling.TryStopPull(pulled, pullable, who);
+                }
+
                 if (!_hands.TryGetEmptyHand((who, hands), out empty))
                 {
                     foreach (var held in _hands.EnumerateHeld((who, hands)).ToList())
                     {
-                        if (held != tool && !HasComp<Content.Shared.Inventory.VirtualItem.VirtualItemComponent>(held))
-                        {
-                            _hands.TryDrop((who, hands), held);
+                        if (held == tool || HasComp<Content.Shared.Inventory.VirtualItem.VirtualItemComponent>(held))
+                            continue;
+
+                        if (_hands.TryDrop((who, hands), held, checkActionBlocker: false))
                             break;
-                        }
                     }
                 }
 
                 if (!_hands.TryGetEmptyHand((who, hands), out empty))
+                {
+                    var holding = string.Join(", ", _hands.EnumerateHeld((who, hands)).Select(h => ToPrettyString(h).ToString()));
+                    Log.Info($"{ToPrettyString(who)} can't free a hand for {ToPrettyString(tool)}; holding: {holding}");
                     return false;
+                }
             }
 
             _hands.TrySetActiveHand((who, hands), empty);
         }
 
-        return _hands.TryPickup(who, tool, hands.ActiveHandId, checkActionBlocker: false, handsComp: hands);
+        if (_hands.TryPickup(who, tool, hands.ActiveHandId, checkActionBlocker: false, handsComp: hands))
+            return true;
+
+        Log.Info($"{ToPrettyString(who)} could not take {ToPrettyString(tool)} into their hand");
+        return false;
     }
 
     /// <summary>Puts any tools in their hands back on their belt (or in their bag).</summary>
