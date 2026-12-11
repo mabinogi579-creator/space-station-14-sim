@@ -785,6 +785,47 @@ public sealed partial class ColonyDutySystem
                $"cores {cores}, supply {supply:0} W, fuel {fuel}, {groupInfo}";
     }
 
+    // ------------------------------------------------------------------ testing
+
+    public string DebugAmeReport()
+    {
+        var lines = new List<string>();
+        var query = EntityQueryEnumerator<AmeControllerComponent>();
+        while (query.MoveNext(out var uid, out var ame))
+            lines.Add($"{ToPrettyString(uid)}: {AmeStatus(uid, ame)}");
+
+        return lines.Count == 0 ? "No AME controllers." : string.Join("\n", lines);
+    }
+
+    /// <summary>Sets the AME up instantly as planned, then fuels and starts it. For testing.</summary>
+    public string DebugBuildAme()
+    {
+        var query = EntityQueryEnumerator<AmeControllerComponent>();
+        if (!query.MoveNext(out var ctl, out var ame))
+            return "No AME controller.";
+
+        var layout = AmeLayoutFor(ctl);
+        var xform = Transform(ctl);
+        if (layout == null || xform.GridUid is not { } grid || !TryComp(grid, out MapGridComponent? gridComp))
+            return "No plan for the AME.";
+
+        if (xform.Anchored)
+            _transform.Unanchor(ctl, xform);
+
+        _transform.AnchorEntity((ctl, xform, null), _map.GridTileToLocal(grid, gridComp, layout.ControllerTile));
+        foreach (var tile in layout.Square)
+        {
+            if (!HasShield(grid, tile))
+                Spawn("AmeShielding", _map.GridTileToLocal(grid, gridComp, tile));
+        }
+
+        var jar = Spawn(AmeJarProto, xform.Coordinates);
+        _slots.TryInsert(ctl, ame.FuelSlot, jar, null);
+        _ame.SetInjectionAmount(ctl, 2, null, ame);
+        _ame.SetInjecting(ctl, true, null, ame);
+        return $"Built: controller at {layout.ControllerTile}, block centred on {layout.Square[4]}. {AmeStatus(ctl, ame)}";
+    }
+
     // ------------------------------------------------------------------ planning
 
     /// <summary>
