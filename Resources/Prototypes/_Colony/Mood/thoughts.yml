@@ -34,9 +34,9 @@
 
 - type: thought
   id: ThoughtAteMeal
-  label: Ate a meal
-  moodEffect: 8
-  duration: 120s
+  label: Ate something
+  moodEffect: 4
+  duration: 180s
 
 # --- Recreation and breaks ---
 
@@ -124,3 +124,77 @@
   label: Saw someone go berserk
   moodEffect: -6
   duration: 300s
+
+# --- What they ate and drank (the kitchen, botany and the bar) ---
+
+- type: thought
+  id: ThoughtAteFineMeal
+  label: Ate a fine meal
+  moodEffect: 12
+  duration: 300s
+
+- type: thought
+  id: ThoughtAteSnack
+  label: Had a snack
+  moodEffect: 3
+  duration: 120s
+
+- type: thought
+  id: ThoughtAteRaw
+  label: Ate raw food
+  moodEffect: -6
+  duration: 300s
+
+- type: thought
+  id: ThoughtHadDrink
+  label: Had a drink
+  moodEffect: 6
+  duration: 300s
+
+# --- Where they are (see ColonyEnvironmentSystem). These last as long as the situation. ---
+
+- type: thought
+  id: ThoughtInTheDark
+  label: In the dark
+  moodEffect: -6
+
+- type: thought
+  id: ThoughtFilthy
+  label: Filthy surroundings
+  moodEffect: -4
+
+- type: thought
+  id: ThoughtFreezing
+  label: Freezing
+  moodEffect: -6
+
+- type: thought
+  id: ThoughtSweltering
+  label: Sweltering
+  moodEffect: -6
+
+- type: thought
+  id: ThoughtThinAir
+  label: Struggling to breathe
+  moodEffect: -8
+
+- type: thought
+  id: ThoughtHurt
+  label: In pain
+  moodEffect: -5
+
+- type: thought
+  id: ThoughtBadlyHurt
+  label: In agony
+  moodEffect: -15
+
+- type: thought
+  id: ThoughtBodyNearby
+  label: A body is lying here
+  moodEffect: -6
+
+- type: thought
+  id: ThoughtSawCorpse
+  label: Saw a dead body
+  moodEffect: -10
+  duration: 600s

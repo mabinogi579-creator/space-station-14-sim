@@ -78,6 +78,9 @@
   name: Iron-willed
   description: Holds it together long after others would crack.
   breakThreshold: -8
+  thoughts:
+    ThoughtSawCorpse: 0.5
+    ThoughtBodyNearby: 0.5
   conflicts: [ Volatile, Sensitive ]
 
 - type: colonyTrait
@@ -108,6 +111,8 @@
   thoughts:
     ThoughtInsulted: 2
     ThoughtSawBreakdown: 2
+    ThoughtSawCorpse: 2
+    ThoughtBodyNearby: 1.5
     ThoughtChatted: 1.5
   breaks:
     Cry: 2
@@ -142,6 +147,9 @@
   description: Lives for food.
   thoughts:
     ThoughtAteMeal: 2
+    ThoughtAteFineMeal: 2
+    ThoughtAteRaw: 2
+    ThoughtAteSnack: 1.5
     ThoughtHungry: 1.5
     ThoughtStarving: 1.5
 

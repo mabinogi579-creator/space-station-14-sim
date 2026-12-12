@@ -35,6 +35,13 @@ public sealed partial class ColonyMoodComponent : Component
     public List<ProtoId<ThoughtPrototype>> NeedThoughts = new();
 
     /// <summary>
+    /// Thoughts about where they are right now (in the dark, filthy, cold, a body nearby, hurt). Set by the
+    /// environment system every few seconds; they last as long as the situation does. Server only.
+    /// </summary>
+    [ViewVariables]
+    public HashSet<ProtoId<ThoughtPrototype>> SituationThoughts = new();
+
+    /// <summary>
     /// Thoughts caused by events, with the time each one expires. Server only.
     /// </summary>
     [ViewVariables]

@@ -1,3 +1,4 @@
+using System.Linq;
 using Content.Shared._Colony.Mood;
 using Content.Shared._Colony.Traits;
 using Content.Shared.Nutrition;
@@ -20,6 +21,10 @@ public sealed class MoodSystem : EntitySystem
 
     private static readonly ProtoId<SatiationTypePrototype> Rest = "Rest";
     private static readonly ProtoId<ThoughtPrototype> AteMeal = "ThoughtAteMeal";
+    private static readonly ProtoId<ThoughtPrototype> AteFineMeal = "ThoughtAteFineMeal";
+    private static readonly ProtoId<ThoughtPrototype> AteSnack = "ThoughtAteSnack";
+    private static readonly ProtoId<ThoughtPrototype> AteRaw = "ThoughtAteRaw";
+    private static readonly ProtoId<ThoughtPrototype> HadDrink = "ThoughtHadDrink";
     private static readonly TimeSpan UpdateInterval = TimeSpan.FromSeconds(1);
     private static readonly TimeSpan HeartbeatInterval = TimeSpan.FromSeconds(30);
 
@@ -83,10 +88,102 @@ public sealed class MoodSystem : EntitySystem
     private void OnIngesting(Entity<ColonyMoodComponent> entity, ref IngestingEvent args)
     {
         var type = _ingestion.GetEdibleType(new Entity<EdibleComponent?>(args.Food, null));
+        if (type == IngestionSystem.Drink)
+        {
+            // A proper drink (the bar's job) cheers people up.
+            if (args.Split.Contents.Any(r => IsAlcohol(r.Reagent.Prototype)))
+            {
+                AddThought(entity.AsNullable(), HadDrink);
+            }
+
+            return;
+        }
+
         if (type != IngestionSystem.Food)
             return;
 
-        AddThought(entity.AsNullable(), AteMeal);
+        // What they ate matters: the chef's cooking, a snack from a machine, or something raw.
+        var quality = FoodQuality(args.Food);
+        AddThought(entity.AsNullable(), quality switch
+        {
+            Food.Fine => AteFineMeal,
+            Food.Snack => AteSnack,
+            Food.Raw => AteRaw,
+            _ => AteMeal,
+        });
+    }
+
+    private enum Food { Plain, Fine, Snack, Raw }
+
+    /// <summary>Beer, wine, spirits and cocktails all inherit from BaseAlcohol.</summary>
+    private bool IsAlcohol(string reagentId)
+    {
+        var seen = new HashSet<string>();
+        var queue = new Queue<string>();
+        queue.Enqueue(reagentId);
+        while (queue.Count > 0)
+        {
+            var id = queue.Dequeue();
+            if (!seen.Add(id))
+                continue;
+            if (id is "BaseAlcohol" or "Ethanol")
+                return true;
+            if (ProtoMan.TryIndex<Content.Shared.Chemistry.Reagent.ReagentPrototype>(id, out var r) && r.Parents != null)
+            {
+                foreach (var parent in r.Parents)
+                    queue.Enqueue(parent);
+            }
+        }
+
+        return false;
+    }
+
+    // Prototype parents that mark cooked dishes, junk food, and things that shouldn't be eaten as they are.
+    private static readonly HashSet<string> FineParents = new()
+    {
+        "FoodMealBase", "FoodBurgerBase", "FoodBreakfastBase", "FoodNoodlesBase", "FoodBowlBase", "FoodTacoBase",
+        "FoodBreadBase", "FoodBreadSliceBase", "FoodCakeBase", "FoodCakeBaseNoSecretStash", "FoodCakeSliceBase",
+        "FoodPieBase", "FoodPieSliceBase", "FoodPizzaBase", "FoodPizzaSliceBase", "FoodMeatCookedBase",
+        "FoodMeatCutletCookedBase", "FoodBakedBase", "FoodBagelBase", "FoodDonutBase", "FoodDonutFruitBase",
+    };
+
+    private static readonly HashSet<string> SnackParents = new() { "FoodSnackBase", "FoodDonkpocketBase", "FoodFrozenBase" };
+
+    private static readonly HashSet<string> RawParents = new()
+    {
+        "FoodMeatRawBase", "FoodMeatCutletBase", "FoodDoughBase", "FoodDoughSliceBase", "FoodDoughRopeBase",
+        "FoodBakingBase", "FoodBakingMixableBase",
+    };
+
+    private Food FoodQuality(EntityUid food)
+    {
+        if (MetaData(food).EntityPrototype is not { } proto)
+            return Food.Plain;
+
+        // Walk up the prototype's parents; the nearest one we recognise decides it.
+        var queue = new Queue<string>();
+        queue.Enqueue(proto.ID);
+        var seen = new HashSet<string>();
+        while (queue.Count > 0)
+        {
+            var id = queue.Dequeue();
+            if (!seen.Add(id))
+                continue;
+            if (RawParents.Contains(id))
+                return Food.Raw;
+            if (SnackParents.Contains(id))
+                return Food.Snack;
+            if (FineParents.Contains(id))
+                return Food.Fine;
+
+            if (ProtoMan.TryIndex<EntityPrototype>(id, out var p) && p.Parents != null)
+            {
+                foreach (var parent in p.Parents)
+                    queue.Enqueue(parent);
+            }
+        }
+
+        return Food.Plain;
     }
 
     /// <summary>
@@ -142,7 +239,7 @@ public sealed class MoodSystem : EntitySystem
         foreach (var (name, offset) in TraitOffsets(uid))
             display.Add(new MoodThoughtEntry(name, offset, TimeSpan.Zero));
 
-        foreach (var id in mood.NeedThoughts)
+        foreach (var id in mood.NeedThoughts.Concat(mood.SituationThoughts))
         {
             if (ProtoMan.Resolve(id, out var thought))
                 display.Add(new MoodThoughtEntry(thought.Label, Effect(uid, thought), TimeSpan.Zero));
@@ -202,7 +299,7 @@ public sealed class MoodSystem : EntitySystem
         foreach (var (_, offset) in TraitOffsets(uid))
             total += offset;
 
-        foreach (var id in mood.NeedThoughts)
+        foreach (var id in mood.NeedThoughts.Concat(mood.SituationThoughts))
         {
             if (ProtoMan.Resolve(id, out var thought))
                 total += Effect(uid, thought);
