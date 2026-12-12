@@ -267,6 +267,7 @@ public sealed partial class ColonyDutySystem
         _lastBatteryLevel = level;
 
         ReadApcs(who);
+        ReadSolars(who);
 
         if (amePowered)
         {

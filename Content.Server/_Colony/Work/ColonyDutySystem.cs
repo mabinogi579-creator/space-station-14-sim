@@ -51,6 +51,9 @@ public enum DutyKind
     GrabAmeController,
     HaulAmeController,
     ResetApc,
+    LayCable,
+    SuitUp,
+    SuitDown,
 }
 
 /// <summary>How a duty is going, once the colonist has arrived and started on it.</summary>
@@ -163,6 +166,7 @@ public sealed partial class ColonyDutySystem : EntitySystem
             ResetLead();
             ResetComms();
             ResetApcs();
+            ResetSolar();
         });
     }
 
@@ -285,7 +289,8 @@ public sealed partial class ColonyDutySystem : EntitySystem
             return null;
 
         return InspectionDuty(who, station.Value) ?? ApcDuty(who, station.Value) ?? SolarDuty(who, station.Value) ??
-               AmeDuty(who, station.Value) ?? StowDuty(who);
+               AmeDuty(who, station.Value) ?? SolarWiringDuty(who, station.Value) ?? SuitDownDuty(who, station.Value) ??
+               StowDuty(who);
     }
 
     private Duty? SolarDuty(EntityUid who, EntityUid station)
@@ -362,6 +367,15 @@ public sealed partial class ColonyDutySystem : EntitySystem
         {
             case DutyKind.ResetApc:
                 return ResetApc(who, duty);
+
+            case DutyKind.LayCable:
+                return LayCable(who, duty);
+
+            case DutyKind.SuitUp:
+                return SuitUp(who, duty);
+
+            case DutyKind.SuitDown:
+                return SuitDown(who, duty);
 
             case DutyKind.AlignSolars:
                 // Same as setting the console to track the sun.

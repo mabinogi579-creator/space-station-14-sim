@@ -122,7 +122,7 @@ public sealed partial class ColonyDutySystem
     /// <summary>When an engineer sets off on a task: call out repairs and maintenance so everyone knows.</summary>
     private void AnnounceStart(EntityUid who, Duty duty)
     {
-        if (duty.Target == default)
+        if (duty.Target == default && duty.Kind is not (DutyKind.SuitUp or DutyKind.SuitDown))
             return;
 
         switch (duty.Kind)
@@ -158,6 +158,12 @@ public sealed partial class ColonyDutySystem
                 break;
             case DutyKind.FuelAme:
                 Radio(who, "fuel", "Loading a fuel jar into the AME.", 120f);
+                break;
+            case DutyKind.SuitUp:
+                Radio(who, $"suitup-{who}", "Suiting up. Heading out to wire the solars.", 300f);
+                break;
+            case DutyKind.SuitDown:
+                Radio(who, $"suitdown-{who}", "Back inside.", 300f);
                 break;
             case DutyKind.StartAme:
                 if (_ameDown)
