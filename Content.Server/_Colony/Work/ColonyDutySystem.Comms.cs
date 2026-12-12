@@ -245,3 +245,38 @@ public sealed partial class ColonyDutySystem
         Radio(who, "ame-routine", $"AME check: running fine, {supply / 1000f:0} kW.", 600f);
     }
 }
+
+public sealed partial class ColonyDutySystem
+{
+    /// <summary>
+    /// A colonist has a mental break: whatever task they had is dropped (nobody else waits on it), and an engineer
+    /// lets the team know they're out. If it's the lead, the next most senior engineer takes over.
+    /// </summary>
+    public void OnMentalBreak(EntityUid who, Content.Server._Colony.Mood.BreakKind kind)
+    {
+        if (_active.Remove(who, out var current))
+            ReleaseFor(current.Duty);
+        foreach (var claim in _claims.Where(c => c.Value.Who == who).Select(c => c.Key).ToList())
+            _claims.Remove(claim);
+        _ordered.Remove(who);
+        if (_inspector == who)
+            _inspector = default;
+
+        if (!TryComp(who, out ColonyWorkComponent? work) || work.Job is not { } job || !EngineeringJobs.Contains(job))
+            return;
+
+        if (kind is Content.Server._Colony.Mood.BreakKind.Sulk or Content.Server._Colony.Mood.BreakKind.Hide)
+            Radio(who, $"break-{who}", "I can't do this right now. Someone cover for me.", 300f);
+
+        // Someone notices they're gone (they'd hear it on the radio, or see it).
+        if (Lead() is { } lead && lead != who)
+            Radio(lead, $"break-ack-{who}", $"{Name(who).Split(' ')[0]}'s out of action for a bit. Everyone pick up the slack.", 300f, delay: 4f);
+    }
+
+    /// <summary>They're back after a mental break.</summary>
+    public void OnBreakOver(EntityUid who)
+    {
+        if (TryComp(who, out ColonyWorkComponent? work) && work.Job is { } job && EngineeringJobs.Contains(job))
+            Radio(who, $"break-over-{who}", "Sorry about that. I'm back.", 300f);
+    }
+}

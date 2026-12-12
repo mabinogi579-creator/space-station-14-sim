@@ -1,4 +1,5 @@
 using Content.Shared._Colony.Mood;
+using Content.Shared._Colony.Traits;
 using Content.Shared.Nutrition;
 using Content.Shared.Nutrition.Components;
 using Content.Shared.Nutrition.EntitySystems;
@@ -57,7 +58,7 @@ public sealed class MoodSystem : EntitySystem
             var oldMood = mood.Mood;
             RefreshNeedThoughts(entity, mood);
             ExpireEventThoughts(mood);
-            mood.Mood = CalculateMood(mood);
+            mood.Mood = CalculateMood(uid, mood);
             UpdateDisplay(uid, mood, oldMood);
 
             LogIfChanged(uid, entity, mood);
@@ -138,16 +139,19 @@ public sealed class MoodSystem : EntitySystem
     {
         var display = new List<MoodThoughtEntry>();
 
+        foreach (var (name, offset) in TraitOffsets(uid))
+            display.Add(new MoodThoughtEntry(name, offset, TimeSpan.Zero));
+
         foreach (var id in mood.NeedThoughts)
         {
             if (ProtoMan.Resolve(id, out var thought))
-                display.Add(new MoodThoughtEntry(thought.Label, thought.MoodEffect, TimeSpan.Zero));
+                display.Add(new MoodThoughtEntry(thought.Label, Effect(uid, thought), TimeSpan.Zero));
         }
 
         foreach (var (id, expiry) in mood.EventThoughts)
         {
             if (ProtoMan.Resolve(id, out var thought))
-                display.Add(new MoodThoughtEntry(thought.Label, thought.MoodEffect, expiry));
+                display.Add(new MoodThoughtEntry(thought.Label, Effect(uid, thought), expiry));
         }
 
         var same = display.Count == mood.Display.Count && Math.Abs(oldMood - mood.Mood) < 0.001f;
@@ -163,20 +167,51 @@ public sealed class MoodSystem : EntitySystem
         Dirty(uid, mood);
     }
 
-    private float CalculateMood(ColonyMoodComponent mood)
+    /// <summary>How much a thought moves this colonist's mood, after their traits (a Gourmand enjoys meals more).</summary>
+    public float Effect(EntityUid uid, ThoughtPrototype thought)
+    {
+        var effect = thought.MoodEffect;
+        if (!TryComp(uid, out ColonyTraitsComponent? traits))
+            return effect;
+
+        foreach (var id in traits.Traits)
+        {
+            if (ProtoMan.TryIndex(id, out var trait) && trait.Thoughts.TryGetValue(thought.ID, out var mult))
+                effect *= mult;
+        }
+
+        return effect;
+    }
+
+    /// <summary>Traits that always lift or weigh on their mood (Optimist, Pessimist).</summary>
+    private IEnumerable<(string Name, float Offset)> TraitOffsets(EntityUid uid)
+    {
+        if (!TryComp(uid, out ColonyTraitsComponent? traits))
+            yield break;
+
+        foreach (var id in traits.Traits)
+        {
+            if (ProtoMan.TryIndex(id, out var trait) && trait.MoodOffset != 0f)
+                yield return (trait.Name, trait.MoodOffset);
+        }
+    }
+
+    private float CalculateMood(EntityUid uid, ColonyMoodComponent mood)
     {
         var total = mood.BaseMood;
+        foreach (var (_, offset) in TraitOffsets(uid))
+            total += offset;
 
         foreach (var id in mood.NeedThoughts)
         {
             if (ProtoMan.Resolve(id, out var thought))
-                total += thought.MoodEffect;
+                total += Effect(uid, thought);
         }
 
         foreach (var id in mood.EventThoughts.Keys)
         {
             if (ProtoMan.Resolve(id, out var thought))
-                total += thought.MoodEffect;
+                total += Effect(uid, thought);
         }
 
         return Math.Clamp(total, 0f, 100f);
@@ -193,13 +228,13 @@ public sealed class MoodSystem : EntitySystem
         foreach (var id in mood.NeedThoughts)
         {
             if (ProtoMan.Resolve(id, out var thought))
-                labels.Add($"{thought.Label} ({thought.MoodEffect:+0;-0})");
+                labels.Add($"{thought.Label} ({Effect(uid, thought):+0;-0})");
         }
 
         foreach (var id in mood.EventThoughts.Keys)
         {
             if (ProtoMan.Resolve(id, out var thought))
-                labels.Add($"{thought.Label} ({thought.MoodEffect:+0;-0})");
+                labels.Add($"{thought.Label} ({Effect(uid, thought):+0;-0})");
         }
 
         var list = labels.Count == 0 ? "none" : string.Join(", ", labels);

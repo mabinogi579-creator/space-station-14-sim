@@ -274,7 +274,8 @@ public sealed partial class ColonyDutySystem : EntitySystem
 
     public Duty? FindDuty(EntityUid who)
     {
-        if (!TryComp(who, out ColonyWorkComponent? work) || work.Job is not { } job || !EngineeringJobs.Contains(job))
+        if (!TryComp(who, out ColonyWorkComponent? work) || work.Job is not { } job || !EngineeringJobs.Contains(job) ||
+            HasComp<Content.Server._Colony.Mood.ColonyBreakdownComponent>(who))
             return null;
 
         var station = _station.GetOwningStation(work.Posts.FirstOrDefault());

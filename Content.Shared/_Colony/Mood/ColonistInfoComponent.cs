@@ -18,6 +18,14 @@ public sealed partial class ColonistInfoComponent : Component
     [DataField, AutoNetworkedField]
     public int DepartmentOrder = 99;
 
+    /// <summary>Personality trait names, for the character window.</summary>
+    [DataField, AutoNetworkedField]
+    public List<string> Traits = new();
+
+    /// <summary>What state they're in right now: "Mental break: sulking", "Inspired", or empty.</summary>
+    [DataField, AutoNetworkedField]
+    public string Status = string.Empty;
+
     /// <summary>The player's own body, not a colonist.</summary>
     [DataField, AutoNetworkedField]
     public bool IsPlayer;

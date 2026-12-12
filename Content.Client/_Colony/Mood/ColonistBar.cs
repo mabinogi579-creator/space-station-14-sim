@@ -48,6 +48,7 @@ public sealed class ColonistBar : BoxContainer
     private readonly List<EntityUid> _shown = new();
     private readonly Dictionary<EntityUid, ProgressBar> _bars = new();
     private readonly Dictionary<EntityUid, Label> _moodLabels = new();
+    private readonly Dictionary<EntityUid, Label> _statusLabels = new();
 
     public ColonistBar(IEntityManager entMan, IPlayerManager player, Action<EntityUid> onClick,
         Action<EntityUid> onDoubleClick, Action onDropIn, Action onPopOut)
@@ -145,6 +146,14 @@ public sealed class ColonistBar : BoxContainer
             bar.ForegroundStyleBoxOverride = new StyleBoxFlat { BackgroundColor = MoodColor(mood.Mood) };
             if (_moodLabels.TryGetValue(uid, out var label))
                 label.Text = $"Mood {mood.Mood:0}";
+
+            // A short tag under the bar: BREAK in red, INSPIRED in green.
+            if (_statusLabels.TryGetValue(uid, out var status) && _entMan.TryGetComponent(uid, out ColonistInfoComponent? info))
+            {
+                var inspired = info.Status.StartsWith("Inspired");
+                status.Text = info.Status.Length == 0 ? " " : inspired ? "INSPIRED" : "BREAK";
+                status.FontColorOverride = inspired ? Good : Bad;
+            }
         }
     }
 
@@ -154,6 +163,7 @@ public sealed class ColonistBar : BoxContainer
         _list.RemoveAllChildren();
         _bars.Clear();
         _moodLabels.Clear();
+        _statusLabels.Clear();
         _shown.Clear();
         _shown.AddRange(colonists);
 
@@ -219,6 +229,10 @@ public sealed class ColonistBar : BoxContainer
         };
         column.AddChild(bar);
         _bars[uid] = bar;
+
+        var statusLabel = new Label { Text = " ", HorizontalAlignment = HAlignment.Center };
+        column.AddChild(statusLabel);
+        _statusLabels[uid] = statusLabel;
 
         var panel = new PanelContainer { PanelOverride = new StyleBoxFlat { BackgroundColor = CardColor } };
         panel.AddChild(column);

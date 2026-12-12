@@ -54,3 +54,125 @@
   walkSpeed: 1.05
   useTime: 0.6
   conflicts: [ Clumsy ]
+
+# --- Personality: how they feel and cope ---
+
+- type: colonyTrait
+  id: Optimist
+  name: Optimist
+  description: Always looks on the bright side.
+  moodOffset: 8
+  conflicts: [ Pessimist ]
+
+- type: colonyTrait
+  id: Pessimist
+  name: Pessimist
+  description: Expects the worst, and usually finds it.
+  moodOffset: -8
+  conflicts: [ Optimist ]
+
+- type: colonyTrait
+  id: IronWilled
+  name: Iron-willed
+  description: Holds it together long after others would crack.
+  breakThreshold: -8
+  conflicts: [ Volatile, Sensitive ]
+
+- type: colonyTrait
+  id: Volatile
+  name: Volatile
+  description: Has a short fuse and snaps easily.
+  breakThreshold: 8
+  breaks:
+    Insult: 2.5
+  conflicts: [ IronWilled ]
+
+- type: colonyTrait
+  id: Neurotic
+  name: Neurotic
+  description: Works fast and anxious, but frays under pressure.
+  workTime: 0.85
+  breakThreshold: 5
+  breaks:
+    Hide: 2
+    Cry: 1.5
+
+- type: colonyTrait
+  id: Sensitive
+  name: Sensitive
+  description: Takes things to heart.
+  thoughts:
+    ThoughtInsulted: 2
+    ThoughtSawBreakdown: 2
+    ThoughtChatted: 1.5
+  breaks:
+    Cry: 2
+  conflicts: [ IronWilled, Abrasive ]
+
+# --- Personality: how they work ---
+
+- type: colonyTrait
+  id: Industrious
+  name: Industrious
+  description: Gets stuck in and gets things done.
+  workTime: 0.75
+  conflicts: [ Lazy ]
+
+- type: colonyTrait
+  id: Lazy
+  name: Lazy
+  description: Would rather be doing almost anything else.
+  workTime: 1.4
+  thoughts:
+    ThoughtSatDownBreak: 1.6
+  breaks:
+    Sulk: 2
+  conflicts: [ Industrious ]
+
+# --- Personality: tastes and people ---
+
+- type: colonyTrait
+  id: Gourmand
+  name: Gourmand
+  description: Lives for food.
+  thoughts:
+    ThoughtAteMeal: 2
+    ThoughtHungry: 1.5
+    ThoughtStarving: 1.5
+
+- type: colonyTrait
+  id: Sociable
+  name: Sociable
+  description: Loves a good natter, gets lonely fast.
+  thoughts:
+    ThoughtChatted: 2
+    ThoughtBored: 1.4
+  conflicts: [ Loner ]
+
+- type: colonyTrait
+  id: Loner
+  name: Loner
+  description: Happiest left alone.
+  thoughts:
+    ThoughtChatted: 0.25
+  breaks:
+    Hide: 2
+  conflicts: [ Sociable ]
+
+- type: colonyTrait
+  id: Abrasive
+  name: Abrasive
+  description: Says what they think, and it's rarely nice. Thick-skinned about it too.
+  thoughts:
+    ThoughtInsulted: 0.5
+  breaks:
+    Insult: 3
+  conflicts: [ Kind, Sensitive ]
+
+- type: colonyTrait
+  id: Kind
+  name: Kind
+  description: Wouldn't say a cruel word to anyone, even on their worst day.
+  breaks:
+    Insult: 0
+  conflicts: [ Abrasive ]

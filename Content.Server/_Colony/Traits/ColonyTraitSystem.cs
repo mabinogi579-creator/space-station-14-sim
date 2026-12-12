@@ -1,4 +1,7 @@
+using System.Linq;
 using Content.Server._Colony.Ai;
+using Content.Server._Colony.Mood;
+using Content.Shared._Colony.Mood;
 using Content.Shared._Colony.Traits;
 using Content.Shared.Movement.Components;
 using Content.Shared.Movement.Systems;
@@ -131,7 +134,7 @@ public sealed class ColonyTraitSystem : EntitySystem
         var all = new List<ColonyTraitPrototype>(ProtoMan.EnumeratePrototypes<ColonyTraitPrototype>());
         _random.Shuffle(all);
 
-        var wanted = _random.Prob(0.5f) ? 2 : 1;
+        var wanted = _random.Prob(0.4f) ? 3 : 2;
         foreach (var trait in all)
         {
             if (comp.Traits.Count >= wanted)
@@ -162,6 +165,7 @@ public sealed class ColonyTraitSystem : EntitySystem
 
         comp.Traits.Add(trait.ID);
         _speed.RefreshMovementSpeedModifiers(uid);
+        SyncInfo(uid, comp);
         return true;
     }
 
@@ -171,6 +175,7 @@ public sealed class ColonyTraitSystem : EntitySystem
             return false;
 
         _speed.RefreshMovementSpeedModifiers(uid);
+        SyncInfo(uid, comp);
         return true;
     }
 
@@ -184,6 +189,60 @@ public sealed class ColonyTraitSystem : EntitySystem
 
     /// <summary>1 for an ordinary colonist; more means they wait longer in a line.</summary>
     public float PatienceMultiplier(EntityUid uid) => Product(uid, t => t.Patience);
+
+    /// <summary>Copies trait names to the networked info, so the client can show them.</summary>
+    private void SyncInfo(EntityUid uid, ColonyTraitsComponent comp)
+    {
+        var info = EnsureComp<ColonistInfoComponent>(uid);
+        info.Traits = comp.Traits.Select(t => ProtoMan.TryIndex(t, out var p) ? p.Name : t.Id).ToList();
+        Dirty(uid, info);
+    }
+
+    /// <summary>
+    /// How long work takes them, all told: their traits, how they feel (miserable people drag their feet, happy
+    /// ones get on with it) and whether they're inspired. 1 = normal, below 1 = faster.
+    /// </summary>
+    public float WorkTimeMultiplier(EntityUid uid)
+    {
+        var result = Product(uid, t => t.UseTime * t.WorkTime);
+
+        if (TryComp(uid, out ColonyMoodComponent? mood))
+        {
+            result *= mood.Mood switch
+            {
+                < 15f => 1.35f,
+                < 30f => 1.15f,
+                >= 80f => 0.9f,
+                _ => 1f,
+            };
+        }
+
+        if (HasComp<ColonyInspiredComponent>(uid))
+            result *= 0.6f;
+
+        return result;
+    }
+
+    /// <summary>How far their traits move the mental break thresholds (positive = breaks sooner).</summary>
+    public float BreakThresholdShift(EntityUid uid) => Sum(uid, t => t.BreakThreshold);
+
+    /// <summary>How much they lean towards a kind of mental break (1 = normal, 0 = never).</summary>
+    public float BreakWeight(EntityUid uid, string kind) => Product(uid, t => t.Breaks.GetValueOrDefault(kind, 1f));
+
+    private float Sum(EntityUid uid, Func<ColonyTraitPrototype, float> pick)
+    {
+        var result = 0f;
+        if (!TryComp(uid, out ColonyTraitsComponent? comp))
+            return result;
+
+        foreach (var id in comp.Traits)
+        {
+            if (ProtoMan.TryIndex(id, out var trait))
+                result += pick(trait);
+        }
+
+        return result;
+    }
 
     /// <summary>1 for an ordinary colonist; more means they take longer at a machine.</summary>
     public float UseTimeMultiplier(EntityUid uid) => Product(uid, t => t.UseTime);

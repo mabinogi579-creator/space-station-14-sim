@@ -138,7 +138,8 @@ public sealed partial class ColonyDutySystem
             if (work.Job is not { } job || !EngineeringJobs.Contains(job))
                 continue;
 
-            var rank = job == "ChiefEngineer" ? 0 : 1;
+            // Someone falling apart isn't in a state to lead: the next most senior steps up.
+            var rank = (job == "ChiefEngineer" ? 0 : 1) + (HasComp<Content.Server._Colony.Mood.ColonyBreakdownComponent>(uid) ? 10 : 0);
             if (rank < bestRank || rank == bestRank && best != null && uid.Id < best.Value.Id)
             {
                 bestRank = rank;
@@ -463,6 +464,8 @@ public sealed partial class ColonyDutySystem
                 score += 50f; // busy
             if (uid == lead)
                 score += 30f; // the lead does it themselves only if nobody else can
+            if (HasComp<Content.Server._Colony.Mood.ColonyBreakdownComponent>(uid))
+                score += 500f; // having a mental break
 
             if (score < bestScore)
             {

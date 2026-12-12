@@ -35,6 +35,28 @@ public sealed partial class ColonyTraitPrototype : IPrototype
     public float UseTime = 1f;
 
     /// <summary>Traits that cannot be had together with this one.</summary>
+    /// <summary>Permanent mood change (Optimist +8, Pessimist -8). Shown as a line in the mood window.</summary>
+    [DataField]
+    public float MoodOffset;
+
+    /// <summary>
+    /// Moves the mental break thresholds. Positive breaks sooner (Volatile), negative holds on longer (Iron-willed).
+    /// </summary>
+    [DataField]
+    public float BreakThreshold;
+
+    /// <summary>How long work takes: below 1 is faster (Industrious), above 1 slower (Lazy).</summary>
+    [DataField]
+    public float WorkTime = 1f;
+
+    /// <summary>How strongly particular thoughts hit them: Gourmand enjoys meals twice as much, and so on.</summary>
+    [DataField]
+    public Dictionary<ProtoId<Content.Shared._Colony.Mood.ThoughtPrototype>, float> Thoughts = new();
+
+    /// <summary>Which kinds of mental break they lean towards (Sulk, Hide, Insult, Daze, Cry). 1 = normal, 0 = never.</summary>
+    [DataField]
+    public Dictionary<string, float> Breaks = new();
+
     [DataField]
     public List<ProtoId<ColonyTraitPrototype>> Conflicts = new();
 }

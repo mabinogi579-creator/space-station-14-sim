@@ -86,6 +86,25 @@ public sealed class MoodWindow : DefaultWindow
         Title = _entMan.GetComponentOrNull<MetaDataComponent>(_target)?.EntityName ?? "Unknown";
         _content.RemoveAllChildren();
 
+        // Who they are, and what state they're in.
+        if (_entMan.TryGetComponent(_target, out ColonistInfoComponent? info))
+        {
+            if (info.Job.Length > 0)
+                _content.AddChild(new Label { Text = $"{info.Job}, {info.Department}", FontColorOverride = Dim });
+            if (info.Traits.Count > 0)
+                _content.AddChild(new Label { Text = $"Traits: {string.Join(", ", info.Traits)}" });
+            if (info.Status.Length > 0)
+            {
+                _content.AddChild(new Label
+                {
+                    Text = info.Status,
+                    FontColorOverride = info.Status.StartsWith("Inspired") ? Good : Bad,
+                });
+            }
+
+            _content.AddChild(new Control { MinHeight = 4 });
+        }
+
         // Overall mood.
         var (band, bandColor) = DescribeMood(mood.Mood);
         _content.AddChild(new Label { Text = $"Mood: {mood.Mood:F0} / 100  ({band})", FontColorOverride = bandColor });

@@ -1,5 +1,5 @@
 # The base brain every colonist gets.
-# Order of priority: eat, drink, take a break when tired, have fun, work in their department, then wander.
+# Order of priority: a mental break (if they are having one) overrides everything, then eat, drink, take a break when tired, have fun, work in their department, then wander.
 #
 # Eating tries three things in turn:
 #  1. food or a drink lying around in the open,
@@ -9,6 +9,9 @@
 - type: htnCompound
   id: ColonistCompound
   branches:
+    - tasks:
+        - !type:HTNCompoundTask
+          task: ColonistMentalBreakCompound
     - tasks:
         - !type:HTNCompoundTask
           task: ColonistEatCompound
@@ -267,3 +270,23 @@
             rangeKey: InteractRange
         - !type:HTNPrimitiveTask
           operator: !type:ColonistWorkOperator
+
+# Mental break (see ColonyBreakdownSystem): sulking, hiding, an insulting spree, wandering in a daze or crying.
+# They go somewhere, act it out for a bit, then pick the next spot, until the break is over. No work, no needs.
+- type: htnCompound
+  id: ColonistMentalBreakCompound
+  branches:
+    - preconditions:
+        - !type:InMentalBreakPrecondition
+      tasks:
+        - !type:HTNPrimitiveTask
+          operator: !type:PickMentalBreakSpotOperator
+        - !type:HTNPrimitiveTask
+          operator: !type:MoveToOperator
+            pathfindInPlanning: true
+            removeKeyOnFinish: false
+            targetKey: TargetCoordinates
+            pathfindKey: TargetPathfind
+            rangeKey: BreakRange
+        - !type:HTNPrimitiveTask
+          operator: !type:ColonistMentalBreakOperator

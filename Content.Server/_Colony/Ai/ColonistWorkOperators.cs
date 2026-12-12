@@ -125,7 +125,7 @@ public sealed partial class ColonistWorkOperator : HTNOperator
         var now = Environment.TickCount64;
         if (!States.TryGetValue(owner, out var s) || now - s.Last > 2000)
         {
-            var useTime = _ent.System<ColonyTraitSystem>().UseTimeMultiplier(owner);
+            var useTime = _ent.System<ColonyTraitSystem>().WorkTimeMultiplier(owner);
             s = new WorkState { Duration = _random.NextFloat(20f, 60f) * useTime };
             States[owner] = s;
             AnnounceStart(owner, work, blackboard);
@@ -237,6 +237,8 @@ public sealed partial class ColonistDutyOperator : HTNOperator
         public Duty Duty = default!;
         public float Elapsed;
         public float StartedAt = -1f;
+        public float Wait = -1f;
+        public bool FumbleRolled;
         public long Last;
     }
 
@@ -268,8 +270,24 @@ public sealed partial class ColonistDutyOperator : HTNOperator
         DutyProgress progress;
         if (s.StartedAt < 0f)
         {
-            if (s.Elapsed < duty.Duration)
+            // Their traits, mood and inspiration decide how long the lining-up takes.
+            if (s.Wait < 0f)
+                s.Wait = duty.Duration * _ent.System<ColonyTraitSystem>().WorkTimeMultiplier(owner);
+
+            if (s.Elapsed < s.Wait)
                 return HTNOperatorStatus.Continuing;
+
+            // Miserable people are sloppy: now and then they fumble it and go again.
+            if (!s.FumbleRolled)
+            {
+                s.FumbleRolled = true;
+                if (_ent.System<Content.Server._Colony.Mood.ColonyBreakdownSystem>().RollFumble(owner))
+                {
+                    s.Elapsed = 0f;
+                    s.Wait = Math.Max(s.Wait, 2f);
+                    return HTNOperatorStatus.Continuing;
+                }
+            }
 
             s.StartedAt = s.Elapsed;
             progress = duties.Start(owner, duty);
