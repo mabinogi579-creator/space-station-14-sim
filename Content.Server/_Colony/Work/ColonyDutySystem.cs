@@ -160,6 +160,7 @@ public sealed partial class ColonyDutySystem : EntitySystem
             _thoughts.Clear();
             ResetAme();
             ResetLead();
+            ResetComms();
         });
     }
 
@@ -180,6 +181,7 @@ public sealed partial class ColonyDutySystem : EntitySystem
             Log.Info($"{ToPrettyString(who)} starts {duty.Kind}");
             if (duty.Note != null)
                 Think(who, duty.Kind + duty.Key, duty.Note);
+            AnnounceStart(who, duty);
         }
 
         _active[who] = (duty, started);
@@ -201,6 +203,7 @@ public sealed partial class ColonyDutySystem : EntitySystem
             Avoid(who, duty);
 
         NoteOutcome(who, duty, ok);
+        AnnounceEnd(who, duty, ok);
 
         Log.Info($"{ToPrettyString(who)} {(ok ? "finished" : "failed")} {duty.Kind}");
     }
@@ -214,6 +217,7 @@ public sealed partial class ColonyDutySystem : EntitySystem
 
         _nextWatchdog = 2f;
         var now = _timing.CurTime;
+        FlushRadio(now);
         WatchAme(now);
         Supervise(now);
 
@@ -235,6 +239,7 @@ public sealed partial class ColonyDutySystem : EntitySystem
             }
 
             NoteOutcome(who, duty, false);
+            AnnounceEnd(who, duty, false);
             Log.Info($"{ToPrettyString(who)} gave up on {duty.Kind} after {(int) (now - started).TotalSeconds}s");
         }
     }

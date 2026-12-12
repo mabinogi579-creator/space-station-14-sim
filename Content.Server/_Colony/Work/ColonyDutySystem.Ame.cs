@@ -110,7 +110,13 @@ public sealed partial class ColonyDutySystem
             }
 
             if (wedged)
+            {
                 Think(who, "ame-wedged", $"{name} realises the AME controller is wedged into the shielding and won't budge. The pieces around it will have to be welded off first");
+                if (_ameEverRan)
+                    RaiseAlarm(who, "wedged", "the AME controller's wedged in the shielding and won't budge", "I'm welding the pieces around it off.");
+                else
+                    Radio(who, "wedged", "The AME controller's wedged in the shielding. I'm welding the pieces around it off, we'll rebuild after.", 180f);
+            }
         }
 
         // 1. The controller: bolted down, on the HV wire, where the plan says.
@@ -175,6 +181,10 @@ public sealed partial class ColonyDutySystem
         {
             // Everything looks right but the controller reports no cores: rethink the setup.
             Think(who, "ame-nocore", $"{name} reads the AME controller: 0 cores. The shielding isn't connected to it, so they rethink the setup");
+            if (_ameEverRan)
+                RaiseAlarm(who, "nocore", "the AME controller reads zero cores", "Rechecking the shielding layout.");
+            else
+                Radio(who, "nocore", "AME controller reads zero cores, the shielding isn't hooked up to it. Rethinking the layout.", 180f);
             Log.Warning($"AME shows no cores although the plan is complete: {AmeStatus(ctl, ame)}");
             _ameLayouts.Remove(ctl);
             return null;
@@ -214,7 +224,10 @@ public sealed partial class ColonyDutySystem
 
             // Only worth saying if there really are none (not just that someone else is already fetching one).
             if (NearestLoose(station, who, e => ProtoOf(e) == AmeJarProto && JarFuel(e) > 0) == null)
+            {
                 Think(who, "ame-nofuel", $"{name} needs antimatter fuel for the engine, but can't find any jars");
+                Radio(who, "nofuel", "We're out of AME fuel jars. We'll need cargo to order more.", 300f);
+            }
             return null;
         }
 
@@ -295,6 +308,7 @@ public sealed partial class ColonyDutySystem
                 continue;
 
             _toClear.Add(shield.Value);
+            Radio(who, "gap", "There's a gap in the AME shielding nobody can reach. Taking a piece off next to it.", 120f);
             Think(who, $"gap{gap}", $"{name} sees the gap in the AME shielding at the {(gap == layout.Square[4] ? "centre" : "edge")} is boxed in, so a piece next to it has to come off first");
         }
 
@@ -358,6 +372,7 @@ public sealed partial class ColonyDutySystem
             }
 
             Think(who, "ame-noparts", $"{name} needs {needPack.Count} more AME flatpack{(needPack.Count == 1 ? "" : "s")} but can't find any");
+            Radio(who, "noparts", $"We're {needPack.Count} AME flatpack{(needPack.Count == 1 ? "" : "s")} short, can't finish the shielding.", 300f);
             return null;
         }
 
@@ -666,6 +681,7 @@ public sealed partial class ColonyDutySystem
 
                 Log.Info($"{ToPrettyString(who)} checked the AME: {AmeStatus(duty.Target, ame)}");
                 var (cores, supply, fuel) = AmeReading(duty.Target, ame);
+                AnnounceCheck(who, duty.Target, ame, cores, supply);
                 if (cores > 0 && ame.Injecting)
                 {
                     // The power reading only updates every few seconds, so 0 right after starting is normal.

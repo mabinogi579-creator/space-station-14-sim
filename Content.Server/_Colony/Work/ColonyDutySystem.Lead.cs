@@ -114,8 +114,8 @@ public sealed partial class ColonyDutySystem
 
         if (lead.Value != who)
         {
-            var chief = TryComp(lead.Value, out ColonyWorkComponent? w) && w.Job == "ChiefEngineer" ? "Chief" : Name(lead.Value).Split(' ')[0];
-            _chat.TrySendInGameICMessage(who, $":e {chief}, {what}.", InGameICChatType.Speak, false, ignoreActionBlocker: true);
+            Radio(who, $"report-{duty.Key}", $"{LeadCall(lead.Value)}, {what}.", 60f);
+            Radio(lead.Value, "report-ack", "Copy, I'm coming to take a look.", 30f, delay: 3f);
         }
         else
         {
@@ -234,11 +234,13 @@ public sealed partial class ColonyDutySystem
         var name = Name(who);
         var ameText = "no antimatter engine on the network";
         var amePowered = false;
+        var ameSupply = 0f;
         var controllers = EntityQueryEnumerator<AmeControllerComponent>();
         if (controllers.MoveNext(out var ctl, out _))
         {
             var supply = TryComp(ctl, out Content.Server.Power.Components.PowerSupplierComponent? sup) ? sup.MaxSupply : 0f;
             amePowered = supply > 0;
+            ameSupply = supply;
             ameText = amePowered ? $"the antimatter engine is putting out {supply / 1000f:0} kW" : "the antimatter engine isn't supplying anything";
         }
 
@@ -266,10 +268,22 @@ public sealed partial class ColonyDutySystem
         if (amePowered)
         {
             Think(who, "monitor-ok", $"{name} checks the power monitor: {ameText}{trend}");
+            SawAmeRunning(who, ameSupply, "the power monitor");
+            if (trend.Contains("running down"))
+                Radio(who, "monitor-drain", $"Power monitor shows the batteries running down{trend[trend.IndexOf('(')..].Insert(0, " ")}. Something's drawing more than we make.", 600f);
             return;
         }
 
         Think(who, "monitor-bad", $"{name} checks the power monitor: {ameText}{trend}. Time to go and see why");
+        if (_ameEverRan)
+            RaiseAlarm(who, "monitor", "the power monitor shows nothing coming from the AME", "I'm heading down to check on it.");
+        else
+        {
+            Radio(who, "monitor-build", "Power monitor shows the AME isn't up yet. How's it coming along down there?", 300f);
+            var builder = _active.FirstOrDefault(a => a.Key != who && AmeRelated(a.Value.Duty.Kind)).Key;
+            if (builder.IsValid())
+                Radio(builder, "monitor-build-reply", $"Working on it, {LeadCall(who)}. Should have it running soon.", 300f, delay: 4f);
+        }
         _inspector = who;
         _nextInspection = _timing.CurTime + TimeSpan.FromSeconds(75);
     }
@@ -408,10 +422,12 @@ public sealed partial class ColonyDutySystem
         if (findings.Count == 0)
         {
             Think(lead, "lead-fine", $"{name} looks the AME over: everything seems to be in hand");
+            Radio(lead, "inspect-fine", "Had a look at the AME, it all looks in hand.", 120f);
             return;
         }
 
         Think(lead, $"lead-{string.Join("|", findings)}", $"{name} inspects the AME: {string.Join("; ", findings)}");
+        Radio(lead, "inspect-summary", $"Had a look at the AME: {string.Join("; ", findings)}.", 60f);
     }
 
     /// <summary>
@@ -473,6 +489,7 @@ public sealed partial class ColonyDutySystem
         var near = (_transform.GetWorldPosition(to) - _transform.GetWorldPosition(lead)).Length() < 8f;
         var message = near ? text : $":e {text}";
         _chat.TrySendInGameICMessage(lead, message, InGameICChatType.Speak, false, ignoreActionBlocker: true);
+        AcknowledgeOrder(lead, to);
         Log.Info($"{ToPrettyString(lead)} orders {ToPrettyString(to)}: {text}");
     }
 }
