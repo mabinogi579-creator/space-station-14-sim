@@ -8,7 +8,7 @@ namespace Content.Server._Colony.Mood;
 /// <summary>
 /// Testing mental breaks and inspiration without waiting for someone to get miserable:
 ///   colonybreak Damon            (a random kind of break for colonists with "Damon" in their name)
-///   colonybreak Damon Insult     (a particular kind: Sulk, Hide, Insult, Daze, Cry)
+///   colonybreak Damon Insult     (a particular kind: Sulk, Hide, Insult, Daze, Cry, Berserk, Sabotage, Panic)
 ///   colonyinspire Damon
 /// </summary>
 [AdminCommand(AdminFlags.Debug)]
@@ -17,7 +17,7 @@ public sealed class ColonyBreakCommand : IConsoleCommand
     [Dependency] private IEntityManager _ent = default!;
 
     public string Command => "colonybreak";
-    public string Description => "Gives matching colonists a mental break (Sulk, Hide, Insult, Daze, Cry).";
+    public string Description => "Gives matching colonists a mental break (Sulk, Hide, Insult, Daze, Cry, Berserk, Sabotage, Panic).";
     public string Help => "colonybreak <part of name> [kind]";
 
     public void Execute(IConsoleShell shell, string argStr, string[] args)
@@ -33,7 +33,7 @@ public sealed class ColonyBreakCommand : IConsoleCommand
         {
             if (!Enum.TryParse<BreakKind>(args[1], true, out var k))
             {
-                shell.WriteError("Kinds: Sulk, Hide, Insult, Daze, Cry");
+                shell.WriteError("Kinds: Sulk, Hide, Insult, Daze, Cry, Berserk, Sabotage, Panic");
                 return;
             }
 

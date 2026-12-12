@@ -26,6 +26,15 @@ public enum BreakKind
     Daze,
     /// <summary>Sits down where they are and cries.</summary>
     Cry,
+
+    // --- Catastrophic: they hurt people, wreck the station, or put themselves in danger. ---
+
+    /// <summary>Attacks whoever's nearest, with their fists or whatever they're holding, until they go down.</summary>
+    Berserk,
+    /// <summary>Wrecks things: flips APC breakers off, cranks the AME into overload, smashes machines.</summary>
+    Sabotage,
+    /// <summary>Panics and runs blindly, through any door, airlocks included. Doesn't care where they end up.</summary>
+    Panic,
 }
 
 /// <summary>A colonist in the middle of a mental break. While they have this, they don't work or look after their needs.</summary>
@@ -35,6 +44,11 @@ public sealed partial class ColonyBreakdownComponent : Component
     [ViewVariables] public BreakKind Kind;
     [ViewVariables] public TimeSpan Ends;
     [ViewVariables] public readonly HashSet<EntityUid> Insulted = new();
+    [ViewVariables] public readonly HashSet<EntityUid> Attacked = new();
+    [ViewVariables] public readonly HashSet<EntityUid> Sabotaged = new();
+
+    /// <summary>Catastrophic breaks (berserk, sabotage, panic) don't care about danger.</summary>
+    public bool Catastrophic => Kind is BreakKind.Berserk or BreakKind.Sabotage or BreakKind.Panic;
 }
 
 /// <summary>Struck by inspiration: works much faster for a few minutes.</summary>
@@ -60,6 +74,8 @@ public sealed class ColonyBreakdownSystem : EntitySystem
     [Dependency] private GameTicker _ticker = default!;
     [Dependency] private MobStateSystem _mobState = default!;
     [Dependency] private ColonyDutySystem _duties = default!;
+    [Dependency] private Content.Server.Power.EntitySystems.ApcSystem _apc = default!;
+    [Dependency] private Content.Server.Ame.EntitySystems.AmeControllerSystem _ame = default!;
 
     // Thresholds, before traits: below these a break of that severity can happen.
     public const float MinorBelow = 25f;
@@ -83,6 +99,8 @@ public sealed class ColonyBreakdownSystem : EntitySystem
     private static readonly ProtoId<ThoughtPrototype> Catharsis = "ThoughtCatharsis";
     private static readonly ProtoId<ThoughtPrototype> Inspired = "ThoughtInspired";
     private static readonly ProtoId<ThoughtPrototype> Fumbled = "ThoughtFumbled";
+    private static readonly ProtoId<ThoughtPrototype> Attacked = "ThoughtAttacked";
+    private static readonly ProtoId<ThoughtPrototype> SawViolence = "ThoughtSawViolence";
 
     private static readonly string[] Insults =
     {
@@ -105,6 +123,9 @@ public sealed class ColonyBreakdownSystem : EntitySystem
         "I'm not doing a thing until I feel like it.",
         "Stupid job. Stupid station.",
     };
+
+    private static readonly string[] PanicLines = { "Get away from me!", "I have to get out, I have to get out...", "We're all going to die in here!" };
+    private static readonly string[] BerserkLines = { "Come here!", "This is YOUR fault!", "Stay down!", "I'll kill you!" };
 
     private static readonly string[] DazeEmotes = { "stares blankly into space.", "mumbles something nobody can make out.", "looks around like they've forgotten where they are." };
     private static readonly string[] CryEmotes = { "sobs.", "cries quietly.", "buries their face in their hands." };
@@ -204,27 +225,29 @@ public sealed class ColonyBreakdownSystem : EntitySystem
 
     private BreakKind PickKind(EntityUid uid, int severity)
     {
+        // Minor: mild and harmless. Major: hurts feelings, not bodies. Extreme: catastrophic, with the odd
+        // complete collapse into tears instead.
         var options = severity switch
         {
-            0 => new[] { BreakKind.Sulk, BreakKind.Hide },
-            1 => new[] { BreakKind.Insult, BreakKind.Daze, BreakKind.Sulk },
-            _ => new[] { BreakKind.Cry, BreakKind.Hide, BreakKind.Insult },
+            0 => new[] { (BreakKind.Sulk, 1f), (BreakKind.Hide, 1f), (BreakKind.Daze, 1f) },
+            1 => new[] { (BreakKind.Insult, 1f), (BreakKind.Cry, 1f), (BreakKind.Hide, 0.5f) },
+            _ => new[] { (BreakKind.Berserk, 1f), (BreakKind.Sabotage, 1f), (BreakKind.Panic, 1f), (BreakKind.Cry, 0.4f) },
         };
 
-        var weights = options.Select(k => _traits.BreakWeight(uid, k.ToString())).ToArray();
+        var weights = options.Select(o => o.Item2 * _traits.BreakWeight(uid, o.Item1.ToString())).ToArray();
         var total = weights.Sum();
         if (total <= 0f)
-            return BreakKind.Sulk;
+            return options[0].Item1;
 
         var roll = _random.NextFloat(total);
         for (var i = 0; i < options.Length; i++)
         {
             roll -= weights[i];
             if (roll <= 0f)
-                return options[i];
+                return options[i].Item1;
         }
 
-        return options[^1];
+        return options[^1].Item1;
     }
 
     /// <summary>Starts a mental break (also used by the colonybreak command).</summary>
@@ -234,8 +257,13 @@ public sealed class ColonyBreakdownSystem : EntitySystem
         var brk = EnsureComp<ColonyBreakdownComponent>(uid);
         brk.Kind = kind;
         brk.Insulted.Clear();
+        brk.Attacked.Clear();
+        brk.Sabotaged.Clear();
         var minutes = kind switch
         {
+            BreakKind.Berserk => _random.NextFloat(1.5f, 2.5f),
+            BreakKind.Sabotage => _random.NextFloat(2.5f, 3.5f),
+            BreakKind.Panic => _random.NextFloat(1.5f, 2f),
             BreakKind.Insult => _random.NextFloat(2f, 3f),
             BreakKind.Cry => _random.NextFloat(2.5f, 4f),
             BreakKind.Hide => _random.NextFloat(2.5f, 4f),
@@ -251,6 +279,9 @@ public sealed class ColonyBreakdownSystem : EntitySystem
             BreakKind.Hide => ("Mental break: hiding", $"{name} can't face anyone right now and goes off to hide (mental break)"),
             BreakKind.Insult => ("Mental break: insulting spree", $"{name} snaps and starts lashing out at people (mental break)"),
             BreakKind.Daze => ("Mental break: wandering in a daze", $"{name} goes quiet and starts wandering in a daze (mental break)"),
+            BreakKind.Berserk => ("CATASTROPHIC BREAK: berserk", $"{name} snaps completely and goes berserk, attacking anyone in reach (catastrophic break)"),
+            BreakKind.Sabotage => ("CATASTROPHIC BREAK: sabotage", $"{name} decides the station can burn and sets out to wreck it (catastrophic break)"),
+            BreakKind.Panic => ("CATASTROPHIC BREAK: blind panic", $"{name} panics and runs blindly, not caring where (catastrophic break)"),
             _ => ("Mental break: crying", $"{name} breaks down in tears (mental break)"),
         };
         SetStatus(uid, status);
@@ -263,6 +294,9 @@ public sealed class ColonyBreakdownSystem : EntitySystem
             case BreakKind.Hide: Say(uid, "I need to get away from everyone."); break;
             case BreakKind.Daze: Emote(uid, "goes quiet and glassy-eyed."); break;
             case BreakKind.Cry: Emote(uid, "breaks down in tears."); break;
+            case BreakKind.Berserk: Say(uid, "I've had it with ALL of you!!"); break;
+            case BreakKind.Sabotage: Say(uid, "Fine. Let's see how this place runs without me."); break;
+            case BreakKind.Panic: Say(uid, "I can't breathe in here, I have to get OUT!"); break;
         }
 
         // Whatever they were doing is dropped; engineers let the team know.
@@ -272,7 +306,7 @@ public sealed class ColonyBreakdownSystem : EntitySystem
         foreach (var other in _lookup.GetEntitiesInRange<ColonyMoodComponent>(Transform(uid).Coordinates, 7f))
         {
             if (other.Owner != uid)
-                _mood.AddThought(other.AsNullable(), SawBreakdown);
+                _mood.AddThought(other.AsNullable(), kind == BreakKind.Berserk ? SawViolence : SawBreakdown);
         }
     }
 
@@ -323,6 +357,7 @@ public sealed class ColonyBreakdownSystem : EntitySystem
     {
         switch (brk.Kind)
         {
+            case BreakKind.Panic: Say(uid, _random.Pick(PanicLines)); break;
             case BreakKind.Sulk: Say(uid, _random.Pick(Mutters)); break;
             case BreakKind.Daze: Emote(uid, _random.Pick(DazeEmotes)); break;
             case BreakKind.Cry: Emote(uid, _random.Pick(CryEmotes)); break;
@@ -341,6 +376,51 @@ public sealed class ColonyBreakdownSystem : EntitySystem
 
         // Three people is enough to get it out of their system.
         if (brk.Insulted.Count >= 3)
+            brk.Ends = _timing.CurTime;
+    }
+
+    /// <summary>Berserk: they go for someone. It hurts in more ways than one.</summary>
+    public void BeginAttack(EntityUid uid, ColonyBreakdownComponent brk, EntityUid victim)
+    {
+        Say(uid, $"{Name(victim).Split(' ')[0]}! {_random.Pick(BerserkLines)}");
+        if (!brk.Attacked.Add(victim))
+            return;
+
+        _mood.AddThought(victim, Attacked);
+        ColonyAiLog.Action(EntityManager, victim, $"{Name(uid)} attacks {Name(victim)}!");
+        Log.Info($"{ToPrettyString(uid)} (berserk) attacks {ToPrettyString(victim)}");
+    }
+
+    /// <summary>
+    /// Sabotage, using the real machines: an APC's breaker gets flipped off (the room goes dark), or the AME's
+    /// injection gets cranked well past safe (it starts tearing itself apart). Smashing is done by the AI with fists.
+    /// </summary>
+    public void Sabotage(EntityUid uid, ColonyBreakdownComponent brk, EntityUid target, string action)
+    {
+        brk.Sabotaged.Add(target);
+        var name = Name(uid);
+        switch (action)
+        {
+            case "apc" when TryComp(target, out Content.Server.Power.Components.ApcComponent? apc) && apc.MainBreakerEnabled:
+                _apc.ApcToggleBreaker(target, apc, user: uid);
+                Emote(uid, "yanks the APC's breaker down.");
+                ColonyAiLog.Action(EntityManager, uid, $"{name} flips the breaker off on the {Name(target)}. The lights go out");
+                break;
+            case "ame" when TryComp(target, out Content.Server.Ame.Components.AmeControllerComponent? ame):
+                var amount = Math.Max(ame.InjectionAmount, 2) + 6;
+                _ame.SetInjectionAmount(target, amount, uid, ame);
+                if (!ame.Injecting)
+                    _ame.SetInjecting(target, true, uid, ame);
+                Emote(uid, "cranks the AME's injection dial all the way up.");
+                ColonyAiLog.Action(EntityManager, uid, $"{name} cranks the AME's injection up to {amount}. It starts to overload");
+                break;
+            case "smash":
+                ColonyAiLog.Action(EntityManager, uid, $"{name} starts smashing up the {Name(target)}");
+                break;
+        }
+
+        // Done enough damage to get it out of their system.
+        if (brk.Sabotaged.Count >= 4)
             brk.Ends = _timing.CurTime;
     }
 

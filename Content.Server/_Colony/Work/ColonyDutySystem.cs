@@ -50,6 +50,7 @@ public enum DutyKind
     ReadPowerMonitor,
     GrabAmeController,
     HaulAmeController,
+    ResetApc,
 }
 
 /// <summary>How a duty is going, once the colonist has arrived and started on it.</summary>
@@ -161,6 +162,7 @@ public sealed partial class ColonyDutySystem : EntitySystem
             ResetAme();
             ResetLead();
             ResetComms();
+            ResetApcs();
         });
     }
 
@@ -282,7 +284,8 @@ public sealed partial class ColonyDutySystem : EntitySystem
         if (station == null)
             return null;
 
-        return InspectionDuty(who, station.Value) ?? SolarDuty(who, station.Value) ?? AmeDuty(who, station.Value) ?? StowDuty(who);
+        return InspectionDuty(who, station.Value) ?? ApcDuty(who, station.Value) ?? SolarDuty(who, station.Value) ??
+               AmeDuty(who, station.Value) ?? StowDuty(who);
     }
 
     private Duty? SolarDuty(EntityUid who, EntityUid station)
@@ -357,6 +360,9 @@ public sealed partial class ColonyDutySystem : EntitySystem
         var name = ColonyAiLog.NameOf(EntityManager, who);
         switch (duty.Kind)
         {
+            case DutyKind.ResetApc:
+                return ResetApc(who, duty);
+
             case DutyKind.AlignSolars:
                 // Same as setting the console to track the sun.
                 _solar.TargetPanelRotation = _solar.TowardsSun;

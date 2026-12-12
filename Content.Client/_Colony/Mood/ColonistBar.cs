@@ -151,7 +151,8 @@ public sealed class ColonistBar : BoxContainer
             if (_statusLabels.TryGetValue(uid, out var status) && _entMan.TryGetComponent(uid, out ColonistInfoComponent? info))
             {
                 var inspired = info.Status.StartsWith("Inspired");
-                status.Text = info.Status.Length == 0 ? " " : inspired ? "INSPIRED" : "BREAK";
+                status.Text = info.Status.Length == 0 ? " " : inspired ? "INSPIRED" :
+                    info.Status.StartsWith("CATASTROPHIC") ? "!! CRISIS !!" : "BREAK";
                 status.FontColorOverride = inspired ? Good : Bad;
             }
         }

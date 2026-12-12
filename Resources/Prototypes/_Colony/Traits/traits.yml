@@ -69,6 +69,8 @@
   name: Pessimist
   description: Expects the worst, and usually finds it.
   moodOffset: -8
+  breaks:
+    Sabotage: 1.5
   conflicts: [ Optimist ]
 
 - type: colonyTrait
@@ -85,6 +87,7 @@
   breakThreshold: 8
   breaks:
     Insult: 2.5
+    Berserk: 2.5
   conflicts: [ IronWilled ]
 
 - type: colonyTrait
@@ -96,6 +99,7 @@
   breaks:
     Hide: 2
     Cry: 1.5
+    Panic: 2
 
 - type: colonyTrait
   id: Sensitive
@@ -107,6 +111,7 @@
     ThoughtChatted: 1.5
   breaks:
     Cry: 2
+    Panic: 1.5
   conflicts: [ IronWilled, Abrasive ]
 
 # --- Personality: how they work ---
@@ -167,6 +172,7 @@
     ThoughtInsulted: 0.5
   breaks:
     Insult: 3
+    Berserk: 1.5
   conflicts: [ Kind, Sensitive ]
 
 - type: colonyTrait
@@ -175,4 +181,6 @@
   description: Wouldn't say a cruel word to anyone, even on their worst day.
   breaks:
     Insult: 0
+    Berserk: 0.2
+    Sabotage: 0.5
   conflicts: [ Abrasive ]

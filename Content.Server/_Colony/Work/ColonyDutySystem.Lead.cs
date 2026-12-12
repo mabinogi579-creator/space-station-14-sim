@@ -266,6 +266,8 @@ public sealed partial class ColonyDutySystem
             $", the batteries are holding at {level * 100:0}%";
         _lastBatteryLevel = level;
 
+        ReadApcs(who);
+
         if (amePowered)
         {
             Think(who, "monitor-ok", $"{name} checks the power monitor: {ameText}{trend}");
