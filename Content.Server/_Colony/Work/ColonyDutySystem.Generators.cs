@@ -50,6 +50,7 @@ public sealed partial class ColonyDutySystem
         _badHaulTiles.Clear();
         _powerShort = false;
         _powerSpare = false;
+        _known = null;
     }
 
     // ------------------------------------------------------------------ what the monitor says
@@ -72,26 +73,47 @@ public sealed partial class ColonyDutySystem
                 wanted += rec.Load;
         }
 
-        var wasShort = _powerShort;
-        _powerShort = made < wanted * 0.97f || batteryLevel is >= 0 and < 0.25f;
-        _powerSpare = made > wanted * 1.15f && batteryLevel > 0.9f;
+        _known = (made, wanted, batteryLevel, _timing.CurTime);
+        _powerShort = made < wanted * 0.97f;
+        _powerSpare = made > wanted * 1.1f && batteryLevel > 0.6f;
 
         Think(who, $"monitor-demand{(int) (made / 5000)}-{(int) (wanted / 5000)}",
             $"{Name(who)} reads the totals on the power monitor: making {made / 1000:0} kW, the station wants {wanted / 1000:0} kW");
 
-        if (_powerShort && !wasShort && AnyGeneratorToRun(who))
-        {
-            Radio(who, "power-short", $"We're making {made / 1000:0} kW and the station wants {wanted / 1000:0} kW. " +
-                                      "Get the P.A.C.M.A.N.s onto the HV line and running.", 300f);
-        }
+        // Nobody's told what to do about it. Everyone hears how bad it is and decides for themselves.
+        var emergency = Emergency();
+        if (emergency > 0.5f)
+            Radio(who, "power-critical", $"Batteries are down to {batteryLevel * 100:0}% and we're only making {made / 1000:0} of {wanted / 1000:0} kW. Whatever you can get running, get it running.", 240f);
+        else if (emergency > 0f)
+            Radio(who, "power-low", $"Batteries are at {batteryLevel * 100:0}% and still dropping. We need more power on the line.", 400f);
         else if (_powerSpare && AnyGeneratorRunning())
-        {
-            Radio(who, "power-spare", "We've got power to spare and the batteries are full. Shut the P.A.C.M.A.N.s down, save the fuel.", 600f);
-        }
+            Radio(who, "power-spare", "We're making more than we need now. No point burning fuel in the portables.", 600f);
     }
 
-    private bool AnyGeneratorToRun(EntityUid who) =>
-        Generators(Transform(who).GridUid).Any(g => !Comp<FuelGeneratorComponent>(g).On);
+    /// <summary>What engineering last learned from the power monitor (or nothing yet).</summary>
+    private (float Made, float Wanted, float Battery, TimeSpan At)? _known;
+
+    /// <summary>
+    /// How dire the power situation is, as far as engineering knows: 0 while the batteries have plenty or the
+    /// station is making enough, rising to 1 as a draining battery heads for empty. Emergency kit is only worth it
+    /// when this is high.
+    /// </summary>
+    private float Emergency()
+    {
+        if (_known is not { } k || k.Battery < 0 || k.Made >= k.Wanted * 0.97f)
+            return 0f;
+
+        return Math.Clamp((0.45f - k.Battery) / 0.35f, 0f, 1f);
+    }
+
+    /// <summary>The fraction of the station's demand that isn't being met (1 if nobody's read the monitor yet).</summary>
+    private float Deficit()
+    {
+        if (_known is not { } k || k.Wanted <= 0)
+            return 1f;
+
+        return Math.Clamp((k.Wanted - k.Made) / k.Wanted, 0f, 1f);
+    }
 
     private bool AnyGeneratorRunning()
     {
@@ -146,7 +168,8 @@ public sealed partial class ColonyDutySystem
             return null;
         }
 
-        if (!_powerShort)
+        // Emergency kit: only considered at all once things are getting dire (how much it's worth is weighed later).
+        if (Emergency() <= 0f)
             return null;
 
         foreach (var gen in Generators(gridUid))

@@ -175,6 +175,7 @@ public sealed partial class ColonyDutySystem : EntitySystem
             ResetApcs();
             ResetSolar();
             ResetGenerators();
+            _lastChoice.Clear();
         });
     }
 
@@ -300,10 +301,7 @@ public sealed partial class ColonyDutySystem : EntitySystem
         if (station == null)
             return null;
 
-        return InspectionDuty(who, station.Value) ?? ApcDuty(who, station.Value) ?? SolarDuty(who, station.Value) ??
-               AmeDuty(who, station.Value) ?? GeneratorDuty(who, station.Value) ?? SolarWiringDuty(who, station.Value) ??
-               SuitDownDuty(who, station.Value) ??
-               StowDuty(who);
+        return ChooseDuty(who, station.Value);
     }
 
     private Duty? SolarDuty(EntityUid who, EntityUid station)
@@ -706,6 +704,8 @@ public sealed partial class ColonyDutySystem : EntitySystem
 
     private void Claim(string key, EntityUid who, float seconds)
     {
+        // While weighing options, remember what each one claimed so the ones not chosen can be undone.
+        _claimJournal?.Add((key, _claims.TryGetValue(key, out var prev) ? prev : null));
         _claims[key] = (who, _timing.CurTime + TimeSpan.FromSeconds(seconds));
     }
 
