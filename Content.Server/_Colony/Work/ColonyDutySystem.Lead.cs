@@ -268,6 +268,7 @@ public sealed partial class ColonyDutySystem
 
         ReadApcs(who);
         ReadSolars(who);
+        ReadDemand(who, level);
 
         if (amePowered)
         {

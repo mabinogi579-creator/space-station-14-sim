@@ -371,6 +371,10 @@ public sealed partial class ColonyDutySystem
                 };
             }
 
+            // Someone else is already opening the crate or carrying the parts: not actually short.
+            if (crate != null || NearestLoose(station, who, e => ProtoOf(e) == AmePartProto && !layout.Square.Contains(TileOf(e))) != null || CarriedByAnyone(AmePartProto))
+                return null;
+
             Think(who, "ame-noparts", $"{name} needs {needPack.Count} more AME flatpack{(needPack.Count == 1 ? "" : "s")} but can't find any");
             Radio(who, "noparts", $"We're {needPack.Count} AME flatpack{(needPack.Count == 1 ? "" : "s")} short, can't finish the shielding.", 300f);
             return null;
@@ -501,6 +505,19 @@ public sealed partial class ColonyDutySystem
         }
 
         return null;
+    }
+
+    /// <summary>Anyone holding one of these.</summary>
+    private bool CarriedByAnyone(string proto)
+    {
+        var query = EntityQueryEnumerator<Content.Shared.Hands.Components.HandsComponent>();
+        while (query.MoveNext(out var uid, out _))
+        {
+            if (_hands.EnumerateHeld(uid).Any(h => ProtoOf(h) == proto))
+                return true;
+        }
+
+        return false;
     }
 
     private Vector2i TileOf(EntityUid uid)

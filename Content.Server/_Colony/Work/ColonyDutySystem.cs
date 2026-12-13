@@ -54,6 +54,13 @@ public enum DutyKind
     LayCable,
     SuitUp,
     SuitDown,
+    UnboltMachine,
+    GrabMachine,
+    HaulMachine,
+    SwitchGeneratorOutput,
+    FuelGenerator,
+    StartGenerator,
+    StopGenerator,
 }
 
 /// <summary>How a duty is going, once the colonist has arrived and started on it.</summary>
@@ -167,6 +174,7 @@ public sealed partial class ColonyDutySystem : EntitySystem
             ResetComms();
             ResetApcs();
             ResetSolar();
+            ResetGenerators();
         });
     }
 
@@ -196,6 +204,8 @@ public sealed partial class ColonyDutySystem : EntitySystem
     /// <summary>They can't get there from here: free it up and try something else for a while.</summary>
     public void Unreachable(EntityUid who, Duty duty)
     {
+        if (duty.Kind == DutyKind.HaulMachine)
+            _badHaulTiles.Add(duty.Tile);
         ReleaseFor(duty);
         Avoid(who, duty);
         NoteOutcome(who, duty, false); // counts as a failure, so the lead notices if it keeps happening
@@ -207,6 +217,8 @@ public sealed partial class ColonyDutySystem : EntitySystem
         ReleaseFor(duty);
         if (!ok)
             Avoid(who, duty);
+        if (!ok && duty.Kind == DutyKind.HaulMachine)
+            _badHaulTiles.Add(duty.Tile);
 
         NoteOutcome(who, duty, ok);
         AnnounceEnd(who, duty, ok);
@@ -289,7 +301,8 @@ public sealed partial class ColonyDutySystem : EntitySystem
             return null;
 
         return InspectionDuty(who, station.Value) ?? ApcDuty(who, station.Value) ?? SolarDuty(who, station.Value) ??
-               AmeDuty(who, station.Value) ?? SolarWiringDuty(who, station.Value) ?? SuitDownDuty(who, station.Value) ??
+               AmeDuty(who, station.Value) ?? GeneratorDuty(who, station.Value) ?? SolarWiringDuty(who, station.Value) ??
+               SuitDownDuty(who, station.Value) ??
                StowDuty(who);
     }
 
@@ -377,6 +390,10 @@ public sealed partial class ColonyDutySystem : EntitySystem
             case DutyKind.SuitDown:
                 return SuitDown(who, duty);
 
+            case DutyKind.UnboltMachine or DutyKind.GrabMachine or DutyKind.HaulMachine or DutyKind.SwitchGeneratorOutput
+                or DutyKind.FuelGenerator or DutyKind.StartGenerator or DutyKind.StopGenerator:
+                return StartGeneratorDuty(who, duty);
+
             case DutyKind.AlignSolars:
                 // Same as setting the console to track the sun.
                 _solar.TargetPanelRotation = _solar.TowardsSun;
@@ -435,6 +452,9 @@ public sealed partial class ColonyDutySystem : EntitySystem
     /// <summary>Checks on a duty that's in progress.</summary>
     public DutyProgress Poll(EntityUid who, Duty duty)
     {
+        if (duty.Kind is DutyKind.UnboltMachine or DutyKind.HaulMachine or DutyKind.StartGenerator)
+            return PollGeneratorDuty(who, duty);
+
         return PollAmeDuty(who, duty, ColonyAiLog.NameOf(EntityManager, who));
     }
 
